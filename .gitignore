@@ -1,0 +1,37 @@
+# Dependencies
+node_modules/
+.pnp/
+.pnp.js
+
+# Build outputs
+dist/
+build/
+client/dist/
+server/dist/
+shared/dist/
+*.tsbuildinfo
+
+# Environment & secrets (NEVER commit real secrets)
+.env
+.env.local
+.env.*.local
+server/.env
+client/.env
+
+# Private uploads & runtime logs
+server/private_uploads/
+*.log
+npm-debug.log*
+
+# Coverage & test artifacts
+coverage/
+.vitest/
+playwright-report/
+test-results/
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/

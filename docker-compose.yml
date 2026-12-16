@@ -1,0 +1,22 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: magizh-smart-chit-postgres-dev
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: magizh_chit
+      POSTGRES_PASSWORD: change_me_dev_password
+      POSTGRES_DB: magizh_chit_dev
+      TZ: Asia/Kolkata
+    ports:
+      - "5432:5432"
+    volumes:
+      - magizh_chit_pg_dev_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U magizh_chit -d magizh_chit_dev"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  magizh_chit_pg_dev_data:
