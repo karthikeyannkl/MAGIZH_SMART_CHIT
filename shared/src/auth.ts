@@ -88,6 +88,31 @@ export const changePasswordSchema = z
 
 export type ChangePasswordInput = z.infer<typeof changePasswordSchema>;
 
+export const adminStrongPasswordSchema = z
+  .string()
+  .min(12, 'Administrator password must be at least 12 characters long.')
+  .max(128, 'Password is too long.')
+  .regex(/[A-Z]/, 'Password must include at least one uppercase letter.')
+  .regex(/[a-z]/, 'Password must include at least one lowercase letter.')
+  .regex(/\d/, 'Password must include at least one number.');
+
+export const adminChangePasswordSchema = z
+  .object({
+    currentPassword: z.string().min(1, 'Current password is required.'),
+    newPassword: adminStrongPasswordSchema,
+    confirmPassword: z.string(),
+  })
+  .refine((data) => data.newPassword === data.confirmPassword, {
+    message: 'New passwords do not match.',
+    path: ['confirmPassword'],
+  })
+  .refine((data) => data.currentPassword !== data.newPassword, {
+    message: 'New password must be different from your current password.',
+    path: ['newPassword'],
+  });
+
+export type AdminChangePasswordInput = z.infer<typeof adminChangePasswordSchema>;
+
 export const adminReviewDecisionSchema = z.object({
   adminNote: z.string().trim().max(500).optional(),
 });

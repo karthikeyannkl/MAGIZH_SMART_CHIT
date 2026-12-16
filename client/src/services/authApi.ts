@@ -1,5 +1,6 @@
 import type {
   AdminActivationRequestItem,
+  AdminChangePasswordInput,
   AdminLoginInput,
   AdminReviewDecisionInput,
   AuthenticatedAdminView,
@@ -110,6 +111,27 @@ export function fetchAdminSession() {
 
 export function adminLogout() {
   return jsonRequest<{ status: string }>('/auth/admin/logout', { method: 'POST' });
+}
+
+export function adminChangePassword(input: AdminChangePasswordInput) {
+  return jsonRequest<{
+    status: string;
+    revokedOtherSessions: number;
+    message: string;
+  }>('/auth/admin/change-password', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export function adminRevokeAllSessions() {
+  return jsonRequest<{
+    status: string;
+    revokedCount: number;
+    message: string;
+  }>('/auth/admin/revoke-all-sessions', {
+    method: 'POST',
+  });
 }
 
 export function fetchAdminActivationRequests(status = 'ALL') {

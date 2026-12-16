@@ -1,4 +1,5 @@
 import { resolve } from 'node:path';
+import type { PrismaClient } from '@prisma/client';
 import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
@@ -7,6 +8,9 @@ import helmet from 'helmet';
 import { type AppEnv } from './config/env.js';
 import { ChitStore, type ChitStoreOptions } from './store/chitStore.js';
 import { ProofStorage } from './storage/proofStorage.js';
+import { checkDatabaseHealth, getPrismaClient } from './db/prisma.js';
+import { bootstrapInitialAdminPrisma } from './db/adminManagement.js';
+import { hydrateStoreFromPostgres, PostgresSyncQueue } from './db/prismaPersistence.js';
 import { createPublicRouter } from './modules/public/public.routes.js';
 import { createAuthRouter, createPublicActivationRouter } from './modules/auth/auth.routes.js';
 import { createMemberRouter } from './modules/member/member.routes.js';
@@ -29,7 +33,10 @@ import {
   createAdminNotificationsRouter,
   createMemberNotificationsRouter,
 } from './modules/notifications/notifications.routes.js';
-import { DEFAULT_COMMISSION_POLICY } from './config/commissionPolicy.js';
+import {
+  assertCommissionPolicyAllowedForEnv,
+  DEFAULT_COMMISSION_POLICY,
+} from './config/commissionPolicy.js';
 import type { CommissionPolicySnapshot } from '@magizh/shared';
 
 export interface CreateAppOptions {
@@ -37,30 +44,53 @@ export interface CreateAppOptions {
   storeOptions?: ChitStoreOptions;
   proofStorage?: ProofStorage;
   commissionPolicy?: CommissionPolicySnapshot;
+  prisma?: PrismaClient;
 }
 
 export function createApp(env: AppEnv, options: CreateAppOptions = {}): {
   app: Express;
   store: ChitStore;
   proofStorage: ProofStorage;
+  prisma?: PrismaClient;
 } {
+  // Block unratified Q1-Open..Q4-Open business rules from silently executing in Production
+  assertCommissionPolicyAllowedForEnv(env);
+
+  const shouldUsePostgres = Boolean(
+    options.prisma || (env.DATABASE_URL && env.NODE_ENV !== 'test'),
+  );
+  const prisma = options.prisma ?? (shouldUsePostgres ? getPrismaClient(env.DATABASE_URL) : undefined);
+  const syncQueue = prisma ? new PostgresSyncQueue(prisma) : undefined;
+
   const defaultStoreFilePath = env.LOCAL_PRIVATE_DATA_DIR
     ? resolve(env.LOCAL_PRIVATE_DATA_DIR, `magizh-chit-${env.NODE_ENV}-store.json`)
     : undefined;
-  const allowAutoDevAdmin =
-    env.NODE_ENV === 'development' ||
-    env.NODE_ENV === 'test' ||
-    Boolean(env.BOOTSTRAP_ADMIN_EMAIL && env.BOOTSTRAP_ADMIN_PASSWORD);
+
+  const explicitBootstrapConfigured = Boolean(
+    env.BOOTSTRAP_ADMIN_EMAIL && env.BOOTSTRAP_ADMIN_PASSWORD,
+  );
 
   const store =
     options.store ??
     new ChitStore({
+      // When PostgreSQL is active (always true in Staging/Production), NEVER write local JSON files.
+      persist: prisma ? false : (options.storeOptions?.persist ?? true),
       filePath: defaultStoreFilePath,
-      seedDevAdmin: allowAutoDevAdmin,
-      devAdminEmail: env.BOOTSTRAP_ADMIN_EMAIL,
-      devAdminPassword: env.BOOTSTRAP_ADMIN_PASSWORD,
-      ...options.storeOptions,
+      seedDevAdmin: prisma ? false : (options.storeOptions?.seedDevAdmin ?? explicitBootstrapConfigured),
+      devAdminEmail: options.storeOptions?.devAdminEmail ?? env.BOOTSTRAP_ADMIN_EMAIL,
+      devAdminPassword: options.storeOptions?.devAdminPassword ?? env.BOOTSTRAP_ADMIN_PASSWORD,
+      onSave: syncQueue ? (s) => void syncQueue.enqueue(s) : options.storeOptions?.onSave,
+      ...(options.storeOptions && !prisma ? options.storeOptions : {}),
     });
+
+  if (prisma) {
+    const pgInit = (async () => {
+      await bootstrapInitialAdminPrisma(prisma, env);
+      await hydrateStoreFromPostgres(prisma, store);
+    })();
+    store.setReadyPromise(pgInit);
+  }
+
   const proofStorage =
     options.proofStorage ??
     new ProofStorage({
@@ -154,12 +184,16 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): {
           },
         });
 
-  app.get(`${apiBase}/health`, (_req: Request, res: Response) => {
-    res.status(200).json({
-      status: 'ok',
+  app.get(`${apiBase}/health`, async (_req: Request, res: Response) => {
+    const dbConnected = prisma ? await checkDatabaseHealth(prisma) : null;
+    const statusCode = prisma && !dbConnected ? 503 : 200;
+    res.status(statusCode).json({
+      status: statusCode === 200 ? 'ok' : 'degraded',
       service: 'magizh-smart-chit-api',
       environment: env.NODE_ENV,
-      phase: 'phase-11-staging-ready',
+      financialMode: env.FINANCIAL_MODE,
+      database: prisma ? (dbConnected ? 'connected' : 'disconnected') : 'in-memory-test',
+      phase: 'staging-postgres-admin-provisioning',
       timezone: env.APP_TIMEZONE,
       timestamp: new Date().toISOString(),
     });
@@ -177,7 +211,11 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): {
   app.use(`${apiBase}/member`, noStorePrivateData, createMemberNotificationsRouter(store, env));
   app.use(`${apiBase}/admin`, noStorePrivateData, createAdminActivationsRouter(store, env));
   app.use(`${apiBase}/admin`, noStorePrivateData, createAdminPortalRouter(store, env));
-  app.use(`${apiBase}/admin`, noStorePrivateData, createAdminPaymentsRouter(store, proofStorage, env, commissionPolicy));
+  app.use(
+    `${apiBase}/admin`,
+    noStorePrivateData,
+    createAdminPaymentsRouter(store, proofStorage, env, commissionPolicy, prisma),
+  );
   app.use(`${apiBase}/admin`, noStorePrivateData, createAdminReferralsRouter(store, env, commissionPolicy));
   app.use(`${apiBase}/admin`, noStorePrivateData, createAdminAllocationsRouter(store, env));
   app.use(`${apiBase}/admin`, noStorePrivateData, createAdminReportsRouter(store, env));
@@ -198,5 +236,5 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): {
     });
   });
 
-  return { app, store, proofStorage };
+  return { app, store, proofStorage, prisma };
 }

@@ -1,5 +1,5 @@
 # ==============================================================================
-# MAGIZH SMART CHIT — Isolated Staging Environment Stack
+# MAGIZH SMART CHIT — Isolated Staging Environment Stack (PostgreSQL + Prisma)
 # Strictly separated from Production and from Magizh Shopping / B5.
 # Usage:
 #   cp .env.staging.example .env.staging
@@ -40,17 +40,17 @@ services:
       APP_BASE_PATH: /chit
       PORT: 4001
       TRUST_PROXY: 1
+      FINANCIAL_MODE: STAGING_TEST_ONLY
+      COOKIE_SAME_SITE: ${COOKIE_SAME_SITE:-lax}
       CLIENT_ORIGIN: ${CLIENT_ORIGIN:?Set CLIENT_ORIGIN in .env.staging}
       APP_TIMEZONE: Asia/Kolkata
       DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env.staging}
       MEMBER_COOKIE_NAME: ${MEMBER_COOKIE_NAME:-magizh_chit_staging_member_sid}
       ADMIN_COOKIE_NAME: ${ADMIN_COOKIE_NAME:-magizh_chit_staging_admin_sid}
-      LOCAL_PRIVATE_DATA_DIR: /var/lib/magizh-chit/data
       LOCAL_PRIVATE_UPLOAD_DIR: /var/lib/magizh-chit/uploads
-      BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:?Set BOOTSTRAP_ADMIN_EMAIL in .env.staging}
-      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:?Set BOOTSTRAP_ADMIN_PASSWORD in .env.staging}
+      BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
     volumes:
-      - magizh_chit_staging_data:/var/lib/magizh-chit/data
       - magizh_chit_staging_uploads:/var/lib/magizh-chit/uploads
     networks:
       - magizh_chit_staging_net
@@ -75,5 +75,4 @@ networks:
 
 volumes:
   magizh_chit_pg_staging_data:
-  magizh_chit_staging_data:
   magizh_chit_staging_uploads:

@@ -1,0 +1,16 @@
+node_modules
+dist
+client/dist
+server/dist
+shared/dist
+.git
+.env
+.env.*
+!.env.example
+!.env.staging.example
+server/private_data
+server/private_uploads
+backups
+coverage
+*.log
+*.tsbuildinfo

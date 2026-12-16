@@ -277,6 +277,7 @@ export interface ChitStoreOptions {
   seedDevAdmin?: boolean;
   devAdminEmail?: string;
   devAdminPassword?: string;
+  onSave?: (store: ChitStore) => void;
 }
 
 function createEmptyData(): ChitStoreData {
@@ -321,18 +322,24 @@ export class ChitStore {
   public data: ChitStoreData;
   private readonly persist: boolean;
   private readonly filePath: string;
+  private readonly onSave?: (store: ChitStore) => void;
   private readyPromise: Promise<void>;
 
   constructor(options: ChitStoreOptions = {}) {
     this.persist = options.persist ?? true;
     this.filePath =
       options.filePath ?? resolve(process.cwd(), 'private_data', 'magizh-chit-dev-store.json');
+    this.onSave = options.onSave;
     this.data = this.loadInitialData();
     this.readyPromise = this.bootstrapAdminIfNeeded(options);
   }
 
   public async ready(): Promise<void> {
     await this.readyPromise;
+  }
+
+  public setReadyPromise(promise: Promise<void>): void {
+    this.readyPromise = promise;
   }
 
   private loadInitialData(): ChitStoreData {
@@ -350,12 +357,16 @@ export class ChitStore {
   }
 
   private async bootstrapAdminIfNeeded(options: ChitStoreOptions): Promise<void> {
-    const shouldSeed = options.seedDevAdmin ?? true;
+    const shouldSeed = options.seedDevAdmin ?? false;
     if (!shouldSeed) return;
     if (this.data.adminUsers.length > 0) return;
 
-    const adminEmail = (options.devAdminEmail ?? 'admin@magizhgroups.in').toLowerCase();
-    const adminPassword = options.devAdminPassword ?? 'Admin@Magizh2026!';
+    // Security requirement: NEVER use hardcoded fallback Admin credentials.
+    // Both email and password must be explicitly provided via BOOTSTRAP_ADMIN_* env or test fixture.
+    if (!options.devAdminEmail || !options.devAdminPassword) return;
+
+    const adminEmail = options.devAdminEmail.trim().toLowerCase();
+    const adminPassword = options.devAdminPassword;
     const now = new Date().toISOString();
     const userId = generateRecordId('usr_adm');
     const passwordHash = await hashPassword(adminPassword);
@@ -392,10 +403,25 @@ export class ChitStore {
       createdAt: now,
     });
 
+    this.recordAuditLog({
+      adminUserId: userId,
+      action: 'INITIAL_SUPER_ADMIN_PROVISIONED',
+      entityType: 'AdminUser',
+      entityId: userId,
+      oldValues: null,
+      newValues: { roleName: 'SUPER_ADMIN', status: 'ACTIVE' },
+      reason: 'Initial SUPER_ADMIN provisioned from explicit bootstrap configuration.',
+      ipAddress: null,
+    });
+
     this.save();
   }
 
   public save(): void {
+    if (this.onSave) {
+      this.onSave(this);
+      return;
+    }
     if (!this.persist) return;
     const dir = dirname(this.filePath);
     if (!existsSync(dir)) {

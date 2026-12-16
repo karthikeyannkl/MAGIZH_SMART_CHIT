@@ -1,5 +1,7 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
+import type { PrismaClient } from '@prisma/client';
 import multer from 'multer';
+import { persistPaymentApprovalAcid } from '../../db/prismaPersistence.js';
 import {
   adminApprovePaymentSchema,
   adminRejectPaymentSchema,
@@ -286,6 +288,7 @@ export function createAdminPaymentsRouter(
   proofStorage: ProofStorage,
   env: AppEnv,
   commissionPolicy: CommissionPolicySnapshot = DEFAULT_COMMISSION_POLICY,
+  prisma?: PrismaClient,
 ): Router {
   const router = Router();
   router.use(requireAdminAuth(store, env, 'payments.verify'));
@@ -383,7 +386,7 @@ export function createAdminPaymentsRouter(
    * 4. Records immutable AdminAuditLog + notifies Member
    * Duplicate approvals NEVER create a second ledger row.
    */
-  router.post('/payments/:id/approve', (req: Request, res: Response) => {
+  router.post('/payments/:id/approve', async (req: Request, res: Response) => {
     const rawId = req.params.id;
     const id = Array.isArray(rawId) ? rawId[0] : rawId;
     const parsed = adminApprovePaymentSchema.safeParse(req.body ?? {});
@@ -480,7 +483,7 @@ export function createAdminPaymentsRouter(
       commissionPolicy,
     );
 
-    store.recordAuditLog({
+    const auditLog = store.recordAuditLog({
       adminUserId: req.adminAuth!.userId,
       action: 'PAYMENT_APPROVED',
       entityType: 'PaymentSubmission',
@@ -500,14 +503,52 @@ export function createAdminPaymentsRouter(
       ipAddress: req.ip ?? null,
     });
 
-    store.addNotification({
+    const notification = store.addNotification({
       userId: submission.memberId,
       category: 'PAYMENT',
       title: 'Payment Verified & Credited',
       body: `Your Month ${submission.installmentMonth} payment (UTR ${submission.utrNumber}) for ${submission.planName} has been approved and credited to your ledger.`,
     });
 
-    store.save();
+    if (prisma) {
+      try {
+        await persistPaymentApprovalAcid(prisma, {
+          submission,
+          ledgerEntry,
+          commissionRecord: commissionOutcome.commissionRecord,
+          leaderAdjustment: commissionOutcome.leaderAdjustment,
+          auditLog,
+          notification,
+        });
+      } catch (err) {
+        // Roll back in-memory state cleanly if PostgreSQL Serializable transaction fails
+        submission.status = 'PENDING';
+        submission.approvedAmountPaise = null;
+        submission.adminRemarks = null;
+        submission.reviewedByAdminId = null;
+        submission.reviewedAt = null;
+        store.data.paymentLedger = store.data.paymentLedger.filter((l) => l.id !== ledgerEntry.id);
+        if (commissionOutcome.commissionRecord) {
+          store.data.commissionLedger = store.data.commissionLedger.filter(
+            (c) => c.id !== commissionOutcome.commissionRecord!.id,
+          );
+        }
+        store.data.auditLogs = store.data.auditLogs.filter((a) => a.id !== auditLog.id);
+        store.data.notifications = store.data.notifications.filter((n) => n.id !== notification.id);
+        res.status(500).json({
+          error: 'PAYMENT_TRANSACTION_FAILED',
+          message:
+            env.NODE_ENV === 'production'
+              ? 'Payment approval transaction could not be committed.'
+              : err instanceof Error
+                ? err.message
+                : 'Database transaction failed.',
+        });
+        return;
+      }
+    } else {
+      store.save();
+    }
 
     res.status(200).json({
       status: 'APPROVED',

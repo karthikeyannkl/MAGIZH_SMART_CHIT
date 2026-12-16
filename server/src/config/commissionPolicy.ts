@@ -1,4 +1,5 @@
 import type { CommissionPolicySnapshot } from '@magizh/shared';
+import type { AppEnv } from './env.js';
 
 /**
  * Centralized Referral Commission Policy Configuration.
@@ -11,8 +12,8 @@ import type { CommissionPolicySnapshot } from '@magizh/shared';
  * - Only Admin-approved payments generate commission
  * - Same-month leader installment deduction displaying Original, Deduction & Net Due separately
  *
- * OPEN CLARIFICATIONS (Q1-Open..Q4-Open — isolated here as configurable switches; ZERO invented
- * surplus payout or carry-forward rules):
+ * OPEN CLARIFICATIONS (Q1-Open..Q4-Open — isolated here as non-production test defaults):
+ * MUST NOT silently govern Production without explicit stakeholder ratification in BUSINESS_RULES.md.
  */
 export const DEFAULT_COMMISSION_POLICY: CommissionPolicySnapshot = {
   sequenceScope: 'PER_ENROLLMENT',
@@ -28,3 +29,22 @@ export const DEFAULT_COMMISSION_POLICY: CommissionPolicySnapshot = {
     cutoffDay: 15,
   },
 };
+
+export const OPEN_POLICY_DECISIONS = [
+  'Q1-Open (sequenceScope)',
+  'Q2-Open (cutoffDateBasis)',
+  'Q3-Open (surplusPolicy & multiPlanTarget)',
+  'Q4-Open (partialPaymentTrigger)',
+] as const;
+
+/**
+ * Ratification gate: prevents unconfirmed Q1-Open..Q4-Open test defaults from
+ * silently executing in Production. Allowed in development/test/staging test mode only.
+ */
+export function assertCommissionPolicyAllowedForEnv(env: AppEnv): void {
+  if (env.NODE_ENV === 'production' && env.FINANCIAL_MODE !== 'PRODUCTION_RATIFIED') {
+    throw new Error(
+      `UNRATIFIED_COMMISSION_POLICY: Open business rules (${OPEN_POLICY_DECISIONS.join(', ')}) must be formally confirmed in BUSINESS_RULES.md before production execution.`,
+    );
+  }
+}

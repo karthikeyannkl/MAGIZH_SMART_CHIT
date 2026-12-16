@@ -9,11 +9,14 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "start": "node dist/index.js",
     "seed:staging": "tsx src/scripts/seedStaging.ts",
+    "admin:manage": "tsx src/scripts/manageAdmin.ts",
     "prisma:validate": "prisma validate",
-    "prisma:generate": "prisma generate"
+    "prisma:generate": "prisma generate",
+    "prisma:migrate:deploy": "prisma migrate deploy"
   },
   "dependencies": {
     "@magizh/shared": "*",
+    "@prisma/client": "6.19.3",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
@@ -29,7 +32,7 @@
     "@types/express": "^5.0.1",
     "@types/multer": "^2.3.0",
     "@types/node": "^22.13.4",
-    "prisma": "^6.4.1",
+    "prisma": "6.19.3",
     "tsx": "^4.19.3"
   }
 }
