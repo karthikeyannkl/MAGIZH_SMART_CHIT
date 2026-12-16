@@ -38,12 +38,10 @@ import { AdminPaymentsPage } from '../features/admin/AdminPaymentsPage';
 import { AdminAllocationsPage } from '../features/admin/AdminAllocationsPage';
 import { AdminReferralsPage } from '../features/admin/AdminReferralsPage';
 import { AdminCommissionsPage } from '../features/admin/AdminCommissionsPage';
+import { AdminReportsPage } from '../features/admin/AdminReportsPage';
+import { AdminNotificationsPage } from '../features/admin/AdminNotificationsPage';
 import { AdminAuditPage } from '../features/admin/AdminAuditPage';
 import { AdminSettingsPage } from '../features/admin/AdminSettingsPage';
-import {
-  AdminNotificationsPlaceholder,
-  AdminReportsPlaceholder,
-} from '../features/admin/AdminStagePages';
 import { DesignSystemShowcase } from '../features/design-system/DesignSystemShowcase';
 
 const queryClient = new QueryClient({
@@ -104,8 +102,8 @@ export function App() {
               <Route path="allocations" element={<AdminAllocationsPage />} />
               <Route path="referrals" element={<AdminReferralsPage />} />
               <Route path="commissions" element={<AdminCommissionsPage />} />
-              <Route path="reports" element={<AdminReportsPlaceholder />} />
-              <Route path="notifications" element={<AdminNotificationsPlaceholder />} />
+              <Route path="reports" element={<AdminReportsPage />} />
+              <Route path="notifications" element={<AdminNotificationsPage />} />
               <Route path="audit" element={<AdminAuditPage />} />
               <Route path="settings" element={<AdminSettingsPage />} />
             </Route>

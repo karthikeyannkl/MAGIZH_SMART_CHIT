@@ -3,6 +3,7 @@ import { Outlet, useLocation, useNavigate, useOutletContext } from 'react-router
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Award,
+  Bell,
   Clock,
   CreditCard,
   FileSpreadsheet,
@@ -17,6 +18,8 @@ import {
 } from 'lucide-react';
 import type { AuthenticatedMemberView } from '@magizh/shared';
 import { fetchMemberSession, memberLogout } from '../../services/authApi';
+import { fetchMemberNotifications } from '../../services/memberApi';
+import { MemberNotificationsModal } from '../../features/member/MemberNotificationsModal';
 import { SlideSidebar, type SidebarNavItem } from './SlideSidebar';
 
 export interface MemberPortalContext {
@@ -58,6 +61,7 @@ function resolveActiveSection(pathname: string): { id: string; title: string } {
  */
 export function MemberLayout() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
   const location = useLocation();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -66,6 +70,12 @@ export function MemberLayout() {
     queryKey: ['member-session'],
     queryFn: fetchMemberSession,
     retry: false,
+  });
+
+  const notificationsQuery = useQuery({
+    queryKey: ['member-notifications'],
+    queryFn: fetchMemberNotifications,
+    enabled: Boolean(data?.member),
   });
 
   useEffect(() => {
@@ -141,12 +151,36 @@ export function MemberLayout() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <span className="rounded-full border border-brand-gold/40 bg-brand-forest-light px-3 py-1 font-mono text-xs font-semibold text-brand-gold">
+            <button
+              type="button"
+              onClick={() => setNotificationsOpen(true)}
+              aria-label="Open notifications"
+              className="relative inline-flex h-10 w-10 items-center justify-center rounded-control border border-white/15 bg-brand-forest-light text-white hover:bg-brand-emerald transition-colors"
+            >
+              <Bell className="h-4 w-4" />
+              {(notificationsQuery.data?.unreadCount ?? 0) > 0 && (
+                <span className="absolute -right-1 -top-1 inline-flex min-w-[18px] items-center justify-center rounded-full bg-brand-cta px-1 py-0.5 text-[10px] font-bold leading-none text-white">
+                  {notificationsQuery.data!.unreadCount > 99
+                    ? '99+'
+                    : notificationsQuery.data!.unreadCount}
+                </span>
+              )}
+            </button>
+            <span className="rounded-full border border-brand-gold/40 bg-brand-forest-light px-2.5 sm:px-3 py-1 font-mono text-xs font-semibold text-brand-gold">
               {member.memberCode}
             </span>
           </div>
         </div>
       </header>
+
+      {/* Member Notification Center Modal (Preserves exact 11-item Sidebar) */}
+      <MemberNotificationsModal
+        open={notificationsOpen}
+        onClose={() => setNotificationsOpen(false)}
+        notifications={notificationsQuery.data?.notifications ?? []}
+        unreadCount={notificationsQuery.data?.unreadCount ?? 0}
+        isLoading={notificationsQuery.isLoading}
+      />
 
       {/* Single Slide-Out Emerald/Forest Sidebar (All 11 Exact Items) */}
       <SlideSidebar

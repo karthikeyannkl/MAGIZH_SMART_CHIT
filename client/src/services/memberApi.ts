@@ -10,6 +10,7 @@ import type {
   MemberEnrollmentCard,
   MemberEnrollmentDetail,
   MemberEnrollmentEligibilityView,
+  MemberNotificationView,
   MemberPaymentHistoryItem,
   MemberPendingRequestCard,
   MemberProfileUpdateInput,
@@ -214,4 +215,26 @@ export function submitMemberAllocationRequest(input: MemberAllocationRequestInpu
       body: JSON.stringify(input),
     },
   );
+}
+
+export function fetchMemberNotifications() {
+  return memberRequest<{
+    notifications: MemberNotificationView[];
+    unreadCount: number;
+  }>('/notifications');
+}
+
+export function markMemberNotificationRead(id: string) {
+  return memberRequest<{ notification: MemberNotificationView }>(
+    `/notifications/${encodeURIComponent(id)}/read`,
+    {
+      method: 'PATCH',
+    },
+  );
+}
+
+export function markAllMemberNotificationsRead() {
+  return memberRequest<{ updatedCount: number; message: string }>('/notifications/read-all', {
+    method: 'POST',
+  });
 }

@@ -6,12 +6,14 @@ import type {
   AdminCorrectReferralInput,
   AdminDashboardMetrics,
   AdminMemberListItem,
+  AdminNotificationOverview,
   AdminPaymentSubmissionView,
   AdminPlanSeatCapacityView,
   AdminPlanView,
   AdminReferralTreeItem,
   AdminRejectAllocationInput,
   AdminRejectPaymentInput,
+  AdminSendNotificationInput,
   AdminSettingsUpdateInput,
   AdminSettingsView,
   AdminUpdateSeatLimitInput,
@@ -19,9 +21,19 @@ import type {
   AllocationRecordView,
   AllocationRequestView,
   CommissionPolicySnapshot,
+  CommissionReportRow,
+  CommissionReportSummary,
   LeaderAdjustmentView,
+  MemberReportRow,
+  MemberReportSummary,
+  PaymentReportRow,
+  PaymentReportSummary,
   PlanStatus,
   ReferralCommissionLedgerView,
+  ReferralReportRow,
+  ReferralReportSummary,
+  ReportPlanOption,
+  ReportType,
 } from '@magizh/shared';
 import { ApiError } from './publicApi';
 
@@ -230,4 +242,93 @@ export function rejectAdminAllocation(requestId: string, input: AdminRejectAlloc
       body: JSON.stringify(input),
     },
   );
+}
+
+export interface AdminReportFilterParams {
+  fromDate?: string;
+  toDate?: string;
+  planId?: string;
+  status?: string;
+  search?: string;
+}
+
+function buildReportQueryString(params?: AdminReportFilterParams, extra?: Record<string, string>): string {
+  const qs = new URLSearchParams();
+  if (params?.fromDate) qs.set('fromDate', params.fromDate);
+  if (params?.toDate) qs.set('toDate', params.toDate);
+  if (params?.planId && params.planId !== 'ALL') qs.set('planId', params.planId);
+  if (params?.status && params.status !== 'ALL') qs.set('status', params.status);
+  if (params?.search?.trim()) qs.set('search', params.search.trim());
+  if (extra) {
+    for (const [k, v] of Object.entries(extra)) {
+      qs.set(k, v);
+    }
+  }
+  const str = qs.toString();
+  return str ? `?${str}` : '';
+}
+
+export type AdminReportResponse =
+  | {
+      reportType: 'members';
+      generatedAt: string;
+      summary: MemberReportSummary;
+      rows: MemberReportRow[];
+      planOptions: ReportPlanOption[];
+    }
+  | {
+      reportType: 'payments';
+      generatedAt: string;
+      summary: PaymentReportSummary;
+      rows: PaymentReportRow[];
+      planOptions: ReportPlanOption[];
+    }
+  | {
+      reportType: 'referrals';
+      generatedAt: string;
+      summary: ReferralReportSummary;
+      rows: ReferralReportRow[];
+      planOptions: ReportPlanOption[];
+    }
+  | {
+      reportType: 'commissions';
+      generatedAt: string;
+      summary: CommissionReportSummary;
+      rows: CommissionReportRow[];
+      planOptions: ReportPlanOption[];
+      reconciliationNote?: string;
+    };
+
+export function fetchAdminReport(type: ReportType, params?: AdminReportFilterParams) {
+  const query = buildReportQueryString(params);
+  return adminRequest<AdminReportResponse>(`/reports/${encodeURIComponent(type)}${query}`);
+}
+
+export function getAdminReportCsvUrl(type: ReportType, params?: AdminReportFilterParams): string {
+  const query = buildReportQueryString(params, { format: 'csv' });
+  return `${ADMIN_API}/reports/${encodeURIComponent(type)}${query}`;
+}
+
+export function fetchAdminNotifications(params?: {
+  category?: string;
+  readStatus?: string;
+  search?: string;
+}) {
+  const qs = new URLSearchParams();
+  if (params?.category && params.category !== 'ALL') qs.set('category', params.category);
+  if (params?.readStatus && params.readStatus !== 'ALL') qs.set('readStatus', params.readStatus);
+  if (params?.search?.trim()) qs.set('search', params.search.trim());
+  const query = qs.toString() ? `?${qs.toString()}` : '';
+  return adminRequest<AdminNotificationOverview>(`/notifications${query}`);
+}
+
+export function sendAdminNotification(input: AdminSendNotificationInput) {
+  return adminRequest<{
+    recipientCount: number;
+    notificationIds: string[];
+    message: string;
+  }>('/notifications', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
 }
