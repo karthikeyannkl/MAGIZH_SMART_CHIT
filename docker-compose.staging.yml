@@ -1,0 +1,79 @@
+# ==============================================================================
+# MAGIZH SMART CHIT — Isolated Staging Environment Stack
+# Strictly separated from Production and from Magizh Shopping / B5.
+# Usage:
+#   cp .env.staging.example .env.staging
+#   # Fill staging secrets in .env.staging (never commit .env.staging!)
+#   docker compose --env-file .env.staging -f docker-compose.staging.yml up -d --build
+# ==============================================================================
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: magizh-smart-chit-postgres-staging
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${STAGING_POSTGRES_USER:-magizh_chit_staging}
+      POSTGRES_PASSWORD: ${STAGING_POSTGRES_PASSWORD:?Set STAGING_POSTGRES_PASSWORD in .env.staging}
+      POSTGRES_DB: ${STAGING_POSTGRES_DB:-magizh_chit_staging}
+      TZ: Asia/Kolkata
+    volumes:
+      - magizh_chit_pg_staging_data:/var/lib/postgresql/data
+    networks:
+      - magizh_chit_staging_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${STAGING_POSTGRES_USER:-magizh_chit_staging} -d ${STAGING_POSTGRES_DB:-magizh_chit_staging}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.server
+    container_name: magizh-smart-chit-api-staging
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      NODE_ENV: staging
+      APP_BASE_PATH: /chit
+      PORT: 4001
+      TRUST_PROXY: 1
+      CLIENT_ORIGIN: ${CLIENT_ORIGIN:?Set CLIENT_ORIGIN in .env.staging}
+      APP_TIMEZONE: Asia/Kolkata
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env.staging}
+      MEMBER_COOKIE_NAME: ${MEMBER_COOKIE_NAME:-magizh_chit_staging_member_sid}
+      ADMIN_COOKIE_NAME: ${ADMIN_COOKIE_NAME:-magizh_chit_staging_admin_sid}
+      LOCAL_PRIVATE_DATA_DIR: /var/lib/magizh-chit/data
+      LOCAL_PRIVATE_UPLOAD_DIR: /var/lib/magizh-chit/uploads
+      BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:?Set BOOTSTRAP_ADMIN_EMAIL in .env.staging}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:?Set BOOTSTRAP_ADMIN_PASSWORD in .env.staging}
+    volumes:
+      - magizh_chit_staging_data:/var/lib/magizh-chit/data
+      - magizh_chit_staging_uploads:/var/lib/magizh-chit/uploads
+    networks:
+      - magizh_chit_staging_net
+
+  web:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.client
+    container_name: magizh-smart-chit-web-staging
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "${STAGING_HTTP_PORT:-8080}:8080"
+    networks:
+      - magizh_chit_staging_net
+
+networks:
+  magizh_chit_staging_net:
+    driver: bridge
+
+volumes:
+  magizh_chit_pg_staging_data:
+  magizh_chit_staging_data:
+  magizh_chit_staging_uploads:

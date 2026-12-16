@@ -1,0 +1,202 @@
+import { resolve } from 'node:path';
+import cookieParser from 'cookie-parser';
+import cors from 'cors';
+import express, { type Express, type NextFunction, type Request, type Response } from 'express';
+import { rateLimit } from 'express-rate-limit';
+import helmet from 'helmet';
+import { type AppEnv } from './config/env.js';
+import { ChitStore, type ChitStoreOptions } from './store/chitStore.js';
+import { ProofStorage } from './storage/proofStorage.js';
+import { createPublicRouter } from './modules/public/public.routes.js';
+import { createAuthRouter, createPublicActivationRouter } from './modules/auth/auth.routes.js';
+import { createMemberRouter } from './modules/member/member.routes.js';
+import { createAdminActivationsRouter } from './modules/admin/activations.routes.js';
+import { createAdminPortalRouter } from './modules/admin/admin.routes.js';
+import {
+  createAdminPaymentsRouter,
+  createMemberPaymentsRouter,
+} from './modules/payments/payments.routes.js';
+import {
+  createAdminReferralsRouter,
+  createMemberReferralsRouter,
+} from './modules/referrals/referrals.routes.js';
+import {
+  createAdminAllocationsRouter,
+  createMemberAllocationsRouter,
+} from './modules/allocations/allocations.routes.js';
+import { createAdminReportsRouter } from './modules/reports/reports.routes.js';
+import {
+  createAdminNotificationsRouter,
+  createMemberNotificationsRouter,
+} from './modules/notifications/notifications.routes.js';
+import { DEFAULT_COMMISSION_POLICY } from './config/commissionPolicy.js';
+import type { CommissionPolicySnapshot } from '@magizh/shared';
+
+export interface CreateAppOptions {
+  store?: ChitStore;
+  storeOptions?: ChitStoreOptions;
+  proofStorage?: ProofStorage;
+  commissionPolicy?: CommissionPolicySnapshot;
+}
+
+export function createApp(env: AppEnv, options: CreateAppOptions = {}): {
+  app: Express;
+  store: ChitStore;
+  proofStorage: ProofStorage;
+} {
+  const defaultStoreFilePath = env.LOCAL_PRIVATE_DATA_DIR
+    ? resolve(env.LOCAL_PRIVATE_DATA_DIR, `magizh-chit-${env.NODE_ENV}-store.json`)
+    : undefined;
+  const allowAutoDevAdmin =
+    env.NODE_ENV === 'development' ||
+    env.NODE_ENV === 'test' ||
+    Boolean(env.BOOTSTRAP_ADMIN_EMAIL && env.BOOTSTRAP_ADMIN_PASSWORD);
+
+  const store =
+    options.store ??
+    new ChitStore({
+      filePath: defaultStoreFilePath,
+      seedDevAdmin: allowAutoDevAdmin,
+      devAdminEmail: env.BOOTSTRAP_ADMIN_EMAIL,
+      devAdminPassword: env.BOOTSTRAP_ADMIN_PASSWORD,
+      ...options.storeOptions,
+    });
+  const proofStorage =
+    options.proofStorage ??
+    new ProofStorage({
+      persist: options.storeOptions?.persist ?? true,
+      baseDir: env.LOCAL_PRIVATE_UPLOAD_DIR ? resolve(env.LOCAL_PRIVATE_UPLOAD_DIR) : undefined,
+    });
+  const app = express();
+
+  if (env.TRUST_PROXY > 0) {
+    app.set('trust proxy', env.TRUST_PROXY);
+  }
+
+  const allowedOrigins = new Set(
+    env.CLIENT_ORIGIN.split(',')
+      .map((o) => o.trim().replace(/\/$/, ''))
+      .filter(Boolean),
+  );
+
+  app.disable('x-powered-by');
+  app.use(
+    helmet({
+      frameguard: { action: 'deny' },
+      referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
+    }),
+  );
+  app.use(
+    cors({
+      origin: (origin, callback) => {
+        if (!origin || allowedOrigins.has(origin.replace(/\/$/, ''))) {
+          callback(null, true);
+          return;
+        }
+        callback(null, false);
+      },
+      credentials: true,
+    }),
+  );
+  app.use(cookieParser());
+  app.use(express.json({ limit: '1mb' }));
+
+  // CSRF Origin defense-in-depth for state-changing requests (paired with SameSite=Lax HttpOnly cookies)
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const method = req.method.toUpperCase();
+    if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
+      next();
+      return;
+    }
+    const originHeader = req.get('origin');
+    if (originHeader) {
+      const normalized = originHeader.trim().replace(/\/$/, '');
+      const hostOrigin = req.get('host') ? `${req.protocol}://${req.get('host')}` : '';
+      if (!allowedOrigins.has(normalized) && normalized !== hostOrigin) {
+        res.status(403).json({
+          error: 'CSRF_ORIGIN_DENIED',
+          message: 'Cross-origin state-changing requests are not permitted.',
+        });
+        return;
+      }
+    }
+    next();
+  });
+
+  const noStorePrivateData = (_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+    res.setHeader('Pragma', 'no-cache');
+    next();
+  };
+
+  app.use(async (_req: Request, _res: Response, next: NextFunction) => {
+    try {
+      await store.ready();
+      next();
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  const apiBase = `${env.APP_BASE_PATH.replace(/\/$/, '')}/api/v1`;
+
+  const authRateLimiter =
+    env.NODE_ENV === 'test'
+      ? (_req: Request, _res: Response, next: NextFunction) => next()
+      : rateLimit({
+          windowMs: 15 * 60 * 1000,
+          max: 40,
+          standardHeaders: true,
+          legacyHeaders: false,
+          message: {
+            error: 'RATE_LIMITED',
+            message: 'Too many requests. Please wait a few minutes and try again.',
+          },
+        });
+
+  app.get(`${apiBase}/health`, (_req: Request, res: Response) => {
+    res.status(200).json({
+      status: 'ok',
+      service: 'magizh-smart-chit-api',
+      environment: env.NODE_ENV,
+      phase: 'phase-11-staging-ready',
+      timezone: env.APP_TIMEZONE,
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  const commissionPolicy = options.commissionPolicy ?? DEFAULT_COMMISSION_POLICY;
+
+  app.use(`${apiBase}/public`, createPublicRouter(store));
+  app.use(`${apiBase}/public`, authRateLimiter, createPublicActivationRouter(store));
+  app.use(`${apiBase}/auth`, noStorePrivateData, authRateLimiter, createAuthRouter(store, env));
+  app.use(`${apiBase}/member`, noStorePrivateData, createMemberRouter(store, env));
+  app.use(`${apiBase}/member`, noStorePrivateData, createMemberPaymentsRouter(store, proofStorage, env));
+  app.use(`${apiBase}/member`, noStorePrivateData, createMemberReferralsRouter(store, env));
+  app.use(`${apiBase}/member`, noStorePrivateData, createMemberAllocationsRouter(store, env));
+  app.use(`${apiBase}/member`, noStorePrivateData, createMemberNotificationsRouter(store, env));
+  app.use(`${apiBase}/admin`, noStorePrivateData, createAdminActivationsRouter(store, env));
+  app.use(`${apiBase}/admin`, noStorePrivateData, createAdminPortalRouter(store, env));
+  app.use(`${apiBase}/admin`, noStorePrivateData, createAdminPaymentsRouter(store, proofStorage, env, commissionPolicy));
+  app.use(`${apiBase}/admin`, noStorePrivateData, createAdminReferralsRouter(store, env, commissionPolicy));
+  app.use(`${apiBase}/admin`, noStorePrivateData, createAdminAllocationsRouter(store, env));
+  app.use(`${apiBase}/admin`, noStorePrivateData, createAdminReportsRouter(store, env));
+  app.use(`${apiBase}/admin`, noStorePrivateData, createAdminNotificationsRouter(store, env));
+
+  app.use((_req: Request, res: Response) => {
+    res.status(404).json({
+      error: 'NOT_FOUND',
+      message: 'The requested MAGIZH SMART CHIT endpoint does not exist.',
+    });
+  });
+
+  app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
+    const isProd = env.NODE_ENV === 'production';
+    res.status(500).json({
+      error: 'INTERNAL_SERVER_ERROR',
+      message: isProd ? 'An unexpected error occurred.' : err.message,
+    });
+  });
+
+  return { app, store, proofStorage };
+}

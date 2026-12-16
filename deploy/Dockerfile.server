@@ -1,0 +1,42 @@
+# ==============================================================================
+# MAGIZH SMART CHIT — Backend API Dockerfile (Staging / Production Multi-Stage)
+# ==============================================================================
+FROM node:20-alpine AS builder
+WORKDIR /app
+
+COPY package.json package-lock.json ./
+COPY shared/package.json ./shared/
+COPY server/package.json ./server/
+COPY client/package.json ./client/
+RUN npm ci
+
+COPY tsconfig.base.json ./
+COPY shared ./shared
+COPY server ./server
+
+RUN npm run build --workspace=shared && npm run build --workspace=server
+
+FROM node:20-alpine AS runtime
+WORKDIR /app
+ENV NODE_ENV=staging
+
+COPY package.json package-lock.json ./
+COPY shared/package.json ./shared/
+COPY server/package.json ./server/
+COPY client/package.json ./client/
+RUN npm ci --omit=dev --workspace=shared --workspace=server
+
+COPY --from=builder /app/shared/dist ./shared/dist
+COPY --from=builder /app/server/dist ./server/dist
+COPY --from=builder /app/server/prisma ./server/prisma
+
+RUN mkdir -p /var/lib/magizh-chit/data /var/lib/magizh-chit/uploads \
+  && chown -R node:node /app /var/lib/magizh-chit
+
+USER node
+EXPOSE 4001
+
+HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:4001/chit/api/v1/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+
+CMD ["node", "server/dist/index.js"]
