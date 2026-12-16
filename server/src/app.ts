@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
@@ -43,10 +44,34 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): {
   store: ChitStore;
   proofStorage: ProofStorage;
 } {
-  const store = options.store ?? new ChitStore(options.storeOptions);
+  const defaultStoreFilePath = env.LOCAL_PRIVATE_DATA_DIR
+    ? resolve(env.LOCAL_PRIVATE_DATA_DIR, `magizh-chit-${env.NODE_ENV}-store.json`)
+    : undefined;
+  const allowAutoDevAdmin =
+    env.NODE_ENV === 'development' ||
+    env.NODE_ENV === 'test' ||
+    Boolean(env.BOOTSTRAP_ADMIN_EMAIL && env.BOOTSTRAP_ADMIN_PASSWORD);
+
+  const store =
+    options.store ??
+    new ChitStore({
+      filePath: defaultStoreFilePath,
+      seedDevAdmin: allowAutoDevAdmin,
+      devAdminEmail: env.BOOTSTRAP_ADMIN_EMAIL,
+      devAdminPassword: env.BOOTSTRAP_ADMIN_PASSWORD,
+      ...options.storeOptions,
+    });
   const proofStorage =
-    options.proofStorage ?? new ProofStorage({ persist: options.storeOptions?.persist ?? true });
+    options.proofStorage ??
+    new ProofStorage({
+      persist: options.storeOptions?.persist ?? true,
+      baseDir: env.LOCAL_PRIVATE_UPLOAD_DIR ? resolve(env.LOCAL_PRIVATE_UPLOAD_DIR) : undefined,
+    });
   const app = express();
+
+  if (env.TRUST_PROXY > 0) {
+    app.set('trust proxy', env.TRUST_PROXY);
+  }
 
   const allowedOrigins = new Set(
     env.CLIENT_ORIGIN.split(',')
@@ -133,7 +158,8 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): {
     res.status(200).json({
       status: 'ok',
       service: 'magizh-smart-chit-api',
-      phase: 'phase-10-qa-security-verified',
+      environment: env.NODE_ENV,
+      phase: 'phase-11-staging-ready',
       timezone: env.APP_TIMEZONE,
       timestamp: new Date().toISOString(),
     });

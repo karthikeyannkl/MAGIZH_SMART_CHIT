@@ -8,6 +8,7 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "start": "node dist/index.js",
+    "seed:staging": "tsx src/scripts/seedStaging.ts",
     "prisma:validate": "prisma validate",
     "prisma:generate": "prisma generate"
   },

@@ -14,9 +14,12 @@ shared/dist/
 # Environment & secrets (NEVER commit real secrets)
 .env
 .env.local
+.env.staging
+.env.production
 .env.*.local
 server/.env
 client/.env
+backups/
 
 # Private uploads, isolated dev data & runtime logs
 server/private_uploads/
