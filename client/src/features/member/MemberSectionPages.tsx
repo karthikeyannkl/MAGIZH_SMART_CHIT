@@ -1,116 +1,46 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Award, CreditCard, Wallet } from 'lucide-react';
+import { Award, Eye, Wallet } from 'lucide-react';
 import type { MemberPaymentHistoryItem } from '@magizh/shared';
-import { fetchMemberPaymentHistory, fetchMemberPlans } from '../../services/memberApi';
-import { Alert } from '../../components/ui/Alert';
+import { fetchMemberPaymentHistory, getMemberPaymentProofUrl } from '../../services/memberApi';
+import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
 import { DataTable, type DataColumn } from '../../components/ui/DataTable';
+import { Modal } from '../../components/ui/Modal';
 import { StatusBadge } from '../../components/ui/StatusBadge';
 import { CurrencyDisplay } from '../../components/shared/CurrencyDisplay';
 
-export function MemberPaymentsPage() {
-  const { data, isLoading } = useQuery({
-    queryKey: ['member-plans'],
-    queryFn: fetchMemberPlans,
-  });
-
-  const enrollments = data?.enrollments ?? [];
-  const [selectedId, setSelectedId] = useState<string>('');
-  const activeEnrollment =
-    enrollments.find((e) => e.id === selectedId) ?? enrollments[0] ?? null;
-
-  return (
-    <div className="space-y-6 max-w-3xl">
-      <div>
-        <h2 className="text-xl font-bold text-brand-ink">Monthly Payments</h2>
-        <p className="text-xs sm:text-sm text-brand-muted">
-          Review your Original Installment, Same-Month Commission Deduction, and Net Amount Due
-          separately before initiating a manual UPI payment.
-        </p>
-      </div>
-
-      {isLoading ? (
-        <div className="h-48 animate-pulse rounded-card bg-brand-surface border border-brand-border" />
-      ) : !activeEnrollment ? (
-        <Alert tone="info">You have no active chit plans requiring payment right now.</Alert>
-      ) : (
-        <Card className="space-y-5">
-          <div className="flex flex-col gap-1.5">
-            <label htmlFor="payment-plan-select" className="text-sm font-medium text-brand-ink">
-              Select Active Chit Plan
-            </label>
-            <select
-              id="payment-plan-select"
-              value={activeEnrollment.id}
-              onChange={(e) => setSelectedId(e.target.value)}
-              className="min-h-[44px] rounded-control border border-brand-border bg-brand-surface px-3.5 text-sm text-brand-ink focus:border-brand-emerald"
-            >
-              {enrollments.map((enr) => (
-                <option key={enr.id} value={enr.id}>
-                  {enr.planName} ({enr.enrollmentCode}) — Month {enr.currentMonth}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 rounded-control border border-brand-border bg-brand-cream/70 p-4">
-            <div>
-              <p className="text-xs text-brand-muted">Original Installment</p>
-              <p className="mt-1 text-lg font-bold text-brand-ink">
-                <CurrencyDisplay paise={activeEnrollment.currentMonthInstallmentPaise} />
-              </p>
-            </div>
-            <div>
-              <p className="text-xs text-brand-muted">Commission Deduction</p>
-              <p className="mt-1 text-lg font-bold text-brand-emerald">
-                − <CurrencyDisplay paise={0} />
-              </p>
-            </div>
-            <div>
-              <p className="text-xs text-brand-muted">Net Amount Due</p>
-              <p className="mt-1 text-lg font-bold text-brand-forest">
-                <CurrencyDisplay paise={activeEnrollment.currentMonthInstallmentPaise} />
-              </p>
-            </div>
-          </div>
-
-          <Alert tone="info" title="Manual UPI Launch & Proof Verification Activate in Phase 6">
-            <span className="inline-flex items-center gap-1.5">
-              <CreditCard className="h-4 w-4 text-brand-emerald shrink-0" />
-              Amount entry, UPI intent launch, private screenshot upload, UTR submission, and Admin
-              atomic ledger verification are delivered in <strong>Phase 6 (Payment System)</strong>.
-              No automatic bank debit ever occurs.
-            </span>
-          </Alert>
-        </Card>
-      )}
-    </div>
-  );
-}
-
 export function MemberPaymentHistoryPage() {
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED'>('ALL');
+  const [previewItem, setPreviewItem] = useState<MemberPaymentHistoryItem | null>(null);
+
   const { data, isLoading } = useQuery({
     queryKey: ['member-payment-history'],
     queryFn: fetchMemberPaymentHistory,
   });
 
+  const rows = (data?.payments ?? []).filter(
+    (p) => statusFilter === 'ALL' || p.status === statusFilter,
+  );
+
   const columns: DataColumn<MemberPaymentHistoryItem>[] = [
     {
       key: 'plan',
-      header: 'Plan Name',
-      render: (r) => <span className="font-semibold text-brand-ink">{r.planName}</span>,
-    },
-    {
-      key: 'month',
-      header: 'Month',
-      render: (r) => <span>Month {r.paymentMonth}</span>,
+      header: 'Plan & Month',
+      render: (r) => (
+        <div>
+          <p className="font-semibold text-brand-ink">{r.planName}</p>
+          <p className="text-xs text-brand-muted">
+            Month {r.paymentMonth} · {new Date(r.submittedAt).toLocaleDateString('en-IN')}
+          </p>
+        </div>
+      ),
     },
     {
       key: 'amount',
       header: 'Submitted',
       align: 'right',
-      render: (r) => <CurrencyDisplay paise={r.submittedAmountPaise} />,
+      render: (r) => <CurrencyDisplay paise={r.submittedAmountPaise} className="font-semibold" />,
     },
     {
       key: 'utr',
@@ -119,7 +49,7 @@ export function MemberPaymentHistoryPage() {
     },
     {
       key: 'status',
-      header: 'Approval Status',
+      header: 'Status',
       align: 'right',
       render: (r) => <StatusBadge status={r.status} />,
     },
@@ -129,7 +59,10 @@ export function MemberPaymentHistoryPage() {
       align: 'right',
       render: (r) =>
         r.approvedAmountPaise !== null ? (
-          <CurrencyDisplay paise={r.approvedAmountPaise} className="font-semibold text-brand-emerald" />
+          <CurrencyDisplay
+            paise={r.approvedAmountPaise}
+            className="font-bold text-brand-emerald"
+          />
         ) : (
           <span className="text-xs text-brand-muted">—</span>
         ),
@@ -139,16 +72,46 @@ export function MemberPaymentHistoryPage() {
       header: 'Admin Remarks',
       render: (r) => <span className="text-xs text-brand-muted">{r.adminRemarks ?? '—'}</span>,
     },
+    {
+      key: 'proof',
+      header: 'Proof',
+      align: 'right',
+      render: (r) => (
+        <Button variant="secondary" size="sm" onClick={() => setPreviewItem(r)}>
+          <Eye className="h-3.5 w-3.5" />
+          Proof
+        </Button>
+      ),
+    },
   ];
 
   return (
     <div className="space-y-6">
-      <div>
-        <h2 className="text-xl font-bold text-brand-ink">Payment History</h2>
-        <p className="text-xs sm:text-sm text-brand-muted">
-          Complete record of all submitted UPI proofs, UTRs, Admin remarks, and officially verified
-          credits.
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-bold text-brand-ink">Payment History</h2>
+          <p className="text-xs sm:text-sm text-brand-muted">
+            Complete record of submitted UPI proofs, UTRs, Admin remarks, and officially credited
+            ledger entries.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap gap-1.5">
+          {(['ALL', 'PENDING', 'APPROVED', 'REJECTED'] as const).map((tab) => (
+            <button
+              key={tab}
+              type="button"
+              onClick={() => setStatusFilter(tab)}
+              className={`min-h-[36px] rounded-full px-3 text-xs font-semibold transition-colors ${
+                statusFilter === tab
+                  ? 'bg-brand-forest text-white'
+                  : 'bg-brand-surface border border-brand-border text-brand-ink hover:bg-brand-emerald-soft'
+              }`}
+            >
+              {tab}
+            </button>
+          ))}
+        </div>
       </div>
 
       {isLoading ? (
@@ -156,11 +119,33 @@ export function MemberPaymentHistoryPage() {
       ) : (
         <DataTable
           columns={columns}
-          data={data?.payments ?? []}
+          data={rows}
           rowKey={(r) => r.id}
-          emptyMessage="No payment submissions recorded yet. Submitted proofs and Admin-approved ledger entries will appear here."
+          emptyMessage="No payment submissions match this filter yet."
         />
       )}
+
+      <Modal
+        open={Boolean(previewItem)}
+        onClose={() => setPreviewItem(null)}
+        size="lg"
+        title={previewItem ? `Payment Proof — UTR ${previewItem.utrNumber}` : 'Payment Proof'}
+        subtitle={
+          previewItem
+            ? `${previewItem.planName} · Month ${previewItem.paymentMonth} · Status: ${previewItem.status}`
+            : undefined
+        }
+      >
+        {previewItem && (
+          <div className="space-y-3">
+            <img
+              src={getMemberPaymentProofUrl(previewItem.id)}
+              alt={`Uploaded payment proof for UTR ${previewItem.utrNumber}`}
+              className="max-h-[65vh] w-full rounded-control border border-brand-border bg-brand-cream/40 object-contain"
+            />
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }
@@ -183,8 +168,8 @@ export function MemberCommissionsPage() {
         <h3 className="text-base font-bold text-brand-ink">No Commission Entries Yet</h3>
         <p className="text-xs sm:text-sm text-brand-muted max-w-lg mx-auto">
           Once your referred members’ qualifying monthly payments are verified and approved by the
-          Administrator (Phase 6 &amp; Phase 7), every immutable commission entry and same-month
-          deduction will be logged here.
+          Administrator (Phase 7), every immutable commission entry and same-month deduction will be
+          logged here.
         </p>
       </Card>
     </div>

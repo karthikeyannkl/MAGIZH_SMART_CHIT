@@ -114,3 +114,69 @@ export function createMemberSupportTicket(input: MemberSupportTicketInput) {
     body: JSON.stringify(input),
   });
 }
+
+export function fetchMemberUpiContext(enrollmentId: string) {
+  return memberRequest<{
+    upiContext: {
+      enrollmentId: string;
+      enrollmentCode: string;
+      planName: string;
+      upiId: string;
+      payeeName: string;
+    };
+  }>(`/payments/upi-context/${encodeURIComponent(enrollmentId)}`);
+}
+
+export async function submitMemberPaymentProof(params: {
+  enrollmentId: string;
+  installmentMonth: number;
+  amountRupees: number;
+  utrNumber: string;
+  idempotencyKey: string;
+  proofFile: File;
+}): Promise<{
+  submission: MemberPaymentHistoryItem;
+  idempotentReplay?: boolean;
+  message: string;
+}> {
+  const formData = new FormData();
+  formData.append('enrollmentId', params.enrollmentId);
+  formData.append('installmentMonth', String(params.installmentMonth));
+  formData.append('amountRupees', String(params.amountRupees));
+  formData.append('utrNumber', params.utrNumber);
+  formData.append('idempotencyKey', params.idempotencyKey);
+  formData.append('proof', params.proofFile);
+
+  const res = await fetch(`${MEMBER_API}/payments/submissions`, {
+    method: 'POST',
+    credentials: 'include',
+    body: formData,
+  });
+
+  const body = (await res.json().catch(() => ({}))) as {
+    submission?: MemberPaymentHistoryItem;
+    idempotentReplay?: boolean;
+    message?: string;
+    error?: string;
+    fieldErrors?: Record<string, string[] | undefined>;
+  };
+
+  if (!res.ok) {
+    throw new ApiError(
+      body.message ?? 'Could not submit payment proof.',
+      res.status,
+      body.error,
+      body.fieldErrors,
+    );
+  }
+
+  return {
+    submission: body.submission!,
+    idempotentReplay: body.idempotentReplay,
+    message: body.message ?? 'Payment submitted for verification.',
+  };
+}
+
+export function getMemberPaymentProofUrl(submissionId: string): string {
+  return `${MEMBER_API}/payments/${encodeURIComponent(submissionId)}/proof`;
+}

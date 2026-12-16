@@ -5,22 +5,31 @@ import { rateLimit } from 'express-rate-limit';
 import helmet from 'helmet';
 import { type AppEnv } from './config/env.js';
 import { ChitStore, type ChitStoreOptions } from './store/chitStore.js';
+import { ProofStorage } from './storage/proofStorage.js';
 import { createPublicRouter } from './modules/public/public.routes.js';
 import { createAuthRouter, createPublicActivationRouter } from './modules/auth/auth.routes.js';
 import { createMemberRouter } from './modules/member/member.routes.js';
 import { createAdminActivationsRouter } from './modules/admin/activations.routes.js';
 import { createAdminPortalRouter } from './modules/admin/admin.routes.js';
+import {
+  createAdminPaymentsRouter,
+  createMemberPaymentsRouter,
+} from './modules/payments/payments.routes.js';
 
 export interface CreateAppOptions {
   store?: ChitStore;
   storeOptions?: ChitStoreOptions;
+  proofStorage?: ProofStorage;
 }
 
 export function createApp(env: AppEnv, options: CreateAppOptions = {}): {
   app: Express;
   store: ChitStore;
+  proofStorage: ProofStorage;
 } {
   const store = options.store ?? new ChitStore(options.storeOptions);
+  const proofStorage =
+    options.proofStorage ?? new ProofStorage({ persist: options.storeOptions?.persist ?? true });
   const app = express();
 
   app.disable('x-powered-by');
@@ -34,7 +43,6 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): {
   app.use(cookieParser());
   app.use(express.json({ limit: '1mb' }));
 
-  // Ensure initial dev admin bootstrap completes before serving any route
   app.use(async (_req: Request, _res: Response, next: NextFunction) => {
     try {
       await store.ready();
@@ -64,7 +72,7 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): {
     res.status(200).json({
       status: 'ok',
       service: 'magizh-smart-chit-api',
-      phase: 'phase-5-admin-portal-plan-builder',
+      phase: 'phase-6-payment-system',
       timezone: env.APP_TIMEZONE,
       timestamp: new Date().toISOString(),
     });
@@ -74,8 +82,10 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): {
   app.use(`${apiBase}/public`, authRateLimiter, createPublicActivationRouter(store));
   app.use(`${apiBase}/auth`, authRateLimiter, createAuthRouter(store, env));
   app.use(`${apiBase}/member`, createMemberRouter(store, env));
+  app.use(`${apiBase}/member`, createMemberPaymentsRouter(store, proofStorage, env));
   app.use(`${apiBase}/admin`, createAdminActivationsRouter(store, env));
   app.use(`${apiBase}/admin`, createAdminPortalRouter(store, env));
+  app.use(`${apiBase}/admin`, createAdminPaymentsRouter(store, proofStorage, env));
 
   app.use((_req: Request, res: Response) => {
     res.status(404).json({
@@ -92,5 +102,5 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): {
     });
   });
 
-  return { app, store };
+  return { app, store, proofStorage };
 }

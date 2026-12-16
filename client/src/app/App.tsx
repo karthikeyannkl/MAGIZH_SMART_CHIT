@@ -22,11 +22,11 @@ import { MemberBankDetailsPage } from '../features/member/MemberBankDetailsPage'
 import { MemberProfilePage } from '../features/member/MemberProfilePage';
 import { MemberSupportPage } from '../features/member/MemberSupportPage';
 import { MemberReferralsPage } from '../features/member/MemberReferralsPage';
+import { MemberPaymentsPage } from '../features/member/MemberPaymentsPage';
 import {
   MemberAllocationsPage,
   MemberCommissionsPage,
   MemberPaymentHistoryPage,
-  MemberPaymentsPage,
 } from '../features/member/MemberSectionPages';
 import { AdminLoginPage } from '../features/admin/AdminLoginPage';
 import { AdminDashboardPage } from '../features/admin/AdminDashboardPage';
@@ -34,13 +34,13 @@ import { AdminPlansPage } from '../features/admin/AdminPlansPage';
 import { AdminPlanBuilderPage } from '../features/admin/AdminPlanBuilderPage';
 import { AdminActivationsPage } from '../features/admin/AdminActivationsPage';
 import { AdminMembersPage } from '../features/admin/AdminMembersPage';
+import { AdminPaymentsPage } from '../features/admin/AdminPaymentsPage';
 import { AdminAuditPage } from '../features/admin/AdminAuditPage';
 import { AdminSettingsPage } from '../features/admin/AdminSettingsPage';
 import {
   AdminAllocationsPlaceholder,
   AdminCommissionsPlaceholder,
   AdminNotificationsPlaceholder,
-  AdminPaymentsPlaceholder,
   AdminReferralsPlaceholder,
   AdminReportsPlaceholder,
 } from '../features/admin/AdminStagePages';
@@ -100,7 +100,7 @@ export function App() {
               <Route path="plans/:id/edit" element={<AdminPlanBuilderPage />} />
               <Route path="activations" element={<AdminActivationsPage />} />
               <Route path="members" element={<AdminMembersPage />} />
-              <Route path="payments" element={<AdminPaymentsPlaceholder />} />
+              <Route path="payments" element={<AdminPaymentsPage />} />
               <Route path="allocations" element={<AdminAllocationsPlaceholder />} />
               <Route path="referrals" element={<AdminReferralsPlaceholder />} />
               <Route path="commissions" element={<AdminCommissionsPlaceholder />} />

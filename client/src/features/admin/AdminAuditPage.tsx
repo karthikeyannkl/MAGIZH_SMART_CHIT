@@ -82,6 +82,8 @@ export function AdminAuditPage() {
           <option value="PLAN_STATUS_CHANGED">PLAN_STATUS_CHANGED</option>
           <option value="ACTIVATION_REQUEST_APPROVED">ACTIVATION_REQUEST_APPROVED</option>
           <option value="ACTIVATION_REQUEST_REJECTED">ACTIVATION_REQUEST_REJECTED</option>
+          <option value="PAYMENT_APPROVED">PAYMENT_APPROVED</option>
+          <option value="PAYMENT_REJECTED">PAYMENT_REJECTED</option>
           <option value="MEMBER_STATUS_UPDATED">MEMBER_STATUS_UPDATED</option>
           <option value="SETTINGS_UPDATED">SETTINGS_UPDATED</option>
         </select>

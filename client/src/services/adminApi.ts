@@ -1,9 +1,12 @@
 import type {
   AccountStatus,
+  AdminApprovePaymentInput,
   AdminAuditLogView,
   AdminDashboardMetrics,
   AdminMemberListItem,
+  AdminPaymentSubmissionView,
   AdminPlanView,
+  AdminRejectPaymentInput,
   AdminSettingsUpdateInput,
   AdminSettingsView,
   AdminUpsertPlanInput,
@@ -112,4 +115,39 @@ export function updateAdminSettings(input: AdminSettingsUpdateInput) {
     method: 'PATCH',
     body: JSON.stringify(input),
   });
+}
+
+export function fetchAdminPaymentSubmissions(params?: { status?: string; search?: string }) {
+  const qs = new URLSearchParams();
+  if (params?.status && params.status !== 'ALL') qs.set('status', params.status);
+  if (params?.search?.trim()) qs.set('search', params.search.trim());
+  const query = qs.toString() ? `?${qs.toString()}` : '';
+  return adminRequest<{ submissions: AdminPaymentSubmissionView[]; count: number }>(
+    `/payments/submissions${query}`,
+  );
+}
+
+export function approveAdminPayment(id: string, input: AdminApprovePaymentInput = {}) {
+  return adminRequest<{
+    status: string;
+    idempotentReplay: boolean;
+    message: string;
+  }>(`/payments/${encodeURIComponent(id)}/approve`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export function rejectAdminPayment(id: string, input: AdminRejectPaymentInput) {
+  return adminRequest<{ status: string; submissionId: string; message: string }>(
+    `/payments/${encodeURIComponent(id)}/reject`,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export function getAdminPaymentProofUrl(submissionId: string): string {
+  return `${ADMIN_API}/payments/${encodeURIComponent(submissionId)}/proof`;
 }
