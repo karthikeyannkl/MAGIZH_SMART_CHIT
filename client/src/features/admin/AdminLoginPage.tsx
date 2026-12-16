@@ -1,4 +1,4 @@
-import { type FormEvent, useState } from 'react';
+import { lazy, Suspense, type FormEvent, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ShieldCheck } from 'lucide-react';
 import { adminLoginSchema } from '@magizh/shared';
@@ -8,6 +8,15 @@ import { Alert } from '../../components/ui/Alert';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
 import { Input } from '../../components/ui/Input';
+
+const PreviewDemoGate =
+  import.meta.env.MODE === 'preview'
+    ? lazy(() =>
+        import('../../components/shared/PreviewDemoGate').then((m) => ({
+          default: m.PreviewDemoGate,
+        })),
+      )
+    : null;
 
 /**
  * Completely separate Admin Portal Login at /chit/admin/login.
@@ -81,6 +90,12 @@ export function AdminLoginPage() {
               {submitting ? 'Authenticating...' : 'Sign In to Admin Portal'}
             </Button>
           </form>
+
+          {PreviewDemoGate && (
+            <Suspense fallback={null}>
+              <PreviewDemoGate portal="admin" />
+            </Suspense>
+          )}
         </Card>
       </div>
     </div>

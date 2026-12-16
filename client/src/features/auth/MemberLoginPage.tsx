@@ -1,4 +1,4 @@
-import { type FormEvent, useState } from 'react';
+import { lazy, Suspense, type FormEvent, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ArrowLeft, Eye, EyeOff, Lock, ShieldCheck } from 'lucide-react';
 import { memberLoginSchema } from '@magizh/shared';
@@ -8,6 +8,15 @@ import { Alert } from '../../components/ui/Alert';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
 import { Input } from '../../components/ui/Input';
+
+const PreviewDemoGate =
+  import.meta.env.MODE === 'preview'
+    ? lazy(() =>
+        import('../../components/shared/PreviewDemoGate').then((m) => ({
+          default: m.PreviewDemoGate,
+        })),
+      )
+    : null;
 
 export function MemberLoginPage() {
   const navigate = useNavigate();
@@ -123,6 +132,12 @@ export function MemberLoginPage() {
             {submitting ? 'Signing In...' : 'Sign In to Member Portal'}
           </Button>
         </form>
+
+        {PreviewDemoGate && (
+          <Suspense fallback={null}>
+            <PreviewDemoGate portal="member" />
+          </Suspense>
+        )}
 
         <div className="rounded-control border border-brand-border bg-brand-cream/70 p-3.5 text-xs text-brand-ink/85 flex items-start gap-2">
           <ShieldCheck className="h-4 w-4 text-brand-emerald shrink-0 mt-0.5" />

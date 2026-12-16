@@ -148,6 +148,14 @@ const DesignSystemShowcase = lazy(() =>
     default: m.DesignSystemShowcase,
   })),
 );
+const PreviewDemoBanner =
+  import.meta.env.MODE === 'preview'
+    ? lazy(() =>
+        import('../components/shared/PreviewDemoBanner').then((m) => ({
+          default: m.PreviewDemoBanner,
+        })),
+      )
+    : null;
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -174,6 +182,11 @@ export function App() {
     <MotionConfig reducedMotion="user">
       <QueryClientProvider client={queryClient}>
         <BrowserRouter basename={routerBasename}>
+          {PreviewDemoBanner && (
+            <Suspense fallback={null}>
+              <PreviewDemoBanner />
+            </Suspense>
+          )}
           <Suspense fallback={<RouteFallback />}>
             <Routes>
               {/* Public Website (100% accessible without login) */}
