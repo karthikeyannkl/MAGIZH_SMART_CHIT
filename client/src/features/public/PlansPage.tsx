@@ -52,10 +52,9 @@ export function PlansPage() {
 
       <div className="mx-auto max-w-7xl px-4 sm:px-6 pt-8 space-y-6">
         {hasIllustrative && (
-          <Alert tone="info" title="Phase 2 Development Catalog Notice">
-            Plans displayed here are served from the backend Public Plans API for Phase 2
-            verification. Official Admin-configured plans created in Phase 5 will replace these
-            illustrative records.
+          <Alert tone="info" title="Live Catalog Notice">
+            Admin-published plans appear here automatically alongside starter catalog entries.
+            Manage or close starter plans anytime from the Administrator Portal.
           </Alert>
         )}
 

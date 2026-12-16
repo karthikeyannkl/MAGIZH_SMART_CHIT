@@ -11,7 +11,7 @@ import {
 } from '@magizh/shared';
 import type { AppEnv } from '../../config/env.js';
 import type { ChitStore } from '../../store/chitStore.js';
-import { getPublishedPlanBySlug } from '../public/publicPlanCatalog.js';
+import { getPublishedPlanFromStore } from '../public/publicPlanCatalog.js';
 import { hashPassword, verifyPassword } from '../../security/password.js';
 import { generateOpaqueToken, generateRecordId, hashOpaqueToken } from '../../security/tokens.js';
 import { requireAdminAuth, requireMemberAuth } from '../../middleware/auth.js';
@@ -91,7 +91,7 @@ export function createPublicActivationRouter(store: ChitStore): Router {
     }
 
     const input = parsed.data;
-    const plan = getPublishedPlanBySlug(input.planSlug);
+    const plan = getPublishedPlanFromStore(store.data.plans, input.planSlug);
     if (!plan) {
       res.status(404).json({
         error: 'PLAN_NOT_FOUND',

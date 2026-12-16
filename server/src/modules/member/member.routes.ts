@@ -17,7 +17,11 @@ import {
 import type { AppEnv } from '../../config/env.js';
 import type { ChitStore, StoredEnrollment } from '../../store/chitStore.js';
 import { requireMemberAuth } from '../../middleware/auth.js';
-import { getPublishedPlanBySlug, listPublishedPlans } from '../public/publicPlanCatalog.js';
+import {
+  getLockedPlanDetailForEnrollment,
+  getPublishedPlanFromStore,
+  listPublishedPlansFromStore,
+} from '../public/publicPlanCatalog.js';
 import { generateRecordId } from '../../security/tokens.js';
 
 function maskAccountNumber(accountNumber: string): string {
@@ -26,7 +30,11 @@ function maskAccountNumber(accountNumber: string): string {
 }
 
 function buildEnrollmentCard(store: ChitStore, enrollment: StoredEnrollment): MemberEnrollmentCard {
-  const planDetail = getPublishedPlanBySlug(enrollment.planSlug);
+  const planDetail = getLockedPlanDetailForEnrollment(
+    store.data.plans,
+    enrollment.planId,
+    enrollment.planVersionNumber,
+  );
   const schedules = planDetail?.monthlySchedules ?? [];
   const totalScheduledPaise =
     planDetail?.totalContributionPaise ??
@@ -111,7 +119,11 @@ export function createMemberRouter(store: ChitStore, env: AppEnv): Router {
     let nextPaymentDue: MemberDashboardSummary['nextPaymentDue'] = null;
     const firstActive = activeCards[0];
     if (firstActive && firstActive.outstandingPaise > 0) {
-      const planDetail = getPublishedPlanBySlug(firstActive.planSlug);
+      const planDetail = getLockedPlanDetailForEnrollment(
+        store.data.plans,
+        firstActive.planId,
+        firstActive.planVersionNumber,
+      );
       const dueRow = planDetail?.monthlySchedules.find(
         (s) => s.monthNumber === firstActive.currentMonth,
       );
@@ -170,7 +182,7 @@ export function createMemberRouter(store: ChitStore, env: AppEnv): Router {
         createdAt: r.createdAt,
       }));
 
-    const availablePlans = listPublishedPlans();
+    const availablePlans = listPublishedPlansFromStore(store.data.plans);
 
     res.status(200).json({
       enrollments,
@@ -201,7 +213,11 @@ export function createMemberRouter(store: ChitStore, env: AppEnv): Router {
     }
 
     const card = buildEnrollmentCard(store, enrollment);
-    const planDetail = getPublishedPlanBySlug(enrollment.planSlug);
+    const planDetail = getLockedPlanDetailForEnrollment(
+      store.data.plans,
+      enrollment.planId,
+      enrollment.planVersionNumber,
+    );
     const schedules = planDetail?.monthlySchedules ?? [];
     const dueRow = schedules.find((s) => s.monthNumber === card.currentMonth);
     const breakdown = computeLeaderInstallmentBreakdown(card.currentMonthInstallmentPaise, 0);
@@ -256,7 +272,7 @@ export function createMemberRouter(store: ChitStore, env: AppEnv): Router {
       return;
     }
 
-    const plan = getPublishedPlanBySlug(parsed.data.planSlug);
+    const plan = getPublishedPlanFromStore(store.data.plans, parsed.data.planSlug);
     if (!plan) {
       res.status(404).json({
         error: 'PLAN_NOT_FOUND',

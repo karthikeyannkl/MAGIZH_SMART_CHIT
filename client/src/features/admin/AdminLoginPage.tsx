@@ -33,7 +33,7 @@ export function AdminLoginPage() {
     setSubmitting(true);
     try {
       await adminLogin(parsed.data);
-      navigate('/admin/activations', { replace: true });
+      navigate('/admin', { replace: true });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to sign in as Administrator.');
     } finally {

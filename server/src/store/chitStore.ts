@@ -9,6 +9,7 @@ import type {
 import { hashPassword } from '../security/password.js';
 import { generateRecordId } from '../security/tokens.js';
 import { formatMemberCode, formatReferralCode } from '../config/idFormat.js';
+import { createStarterPlans, type StoredChitPlan } from '../modules/public/publicPlanCatalog.js';
 
 export interface StoredUser {
   id: string;
@@ -171,10 +172,20 @@ export interface StoredPaymentLedger {
   approvedAt: string;
 }
 
+export interface StoredOrgSettings {
+  organizationName: string;
+  defaultUpiId: string;
+  supportEmail: string;
+  officeHours: string;
+  updatedAt: string;
+}
+
 export interface ChitStoreData {
   nextMemberSequence: number;
   nextEnrollmentSequence: number;
   nextTicketSequence: number;
+  plans: StoredChitPlan[];
+  settings: StoredOrgSettings;
   users: StoredUser[];
   memberProfiles: StoredMemberProfile[];
   adminUsers: StoredAdminUser[];
@@ -203,6 +214,14 @@ function createEmptyData(): ChitStoreData {
     nextMemberSequence: 1,
     nextEnrollmentSequence: 1,
     nextTicketSequence: 1,
+    plans: createStarterPlans(),
+    settings: {
+      organizationName: 'MAGIZH SMART CHIT',
+      defaultUpiId: 'magizhchit@upi',
+      supportEmail: 'chit-support@magizhgroups.in',
+      officeHours: 'Monday – Saturday, 9:30 AM – 6:30 PM IST',
+      updatedAt: new Date().toISOString(),
+    },
     users: [],
     memberProfiles: [],
     adminUsers: [],

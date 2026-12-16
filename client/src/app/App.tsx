@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { PublicLayout } from '../components/layout/PublicLayout';
 import { MemberLayout } from '../components/layout/MemberLayout';
+import { AdminLayout } from '../components/layout/AdminLayout';
 import { HomePage } from '../features/public/HomePage';
 import { PlansPage } from '../features/public/PlansPage';
 import { PlanDetailPage } from '../features/public/PlanDetailPage';
@@ -28,7 +29,21 @@ import {
   MemberPaymentsPage,
 } from '../features/member/MemberSectionPages';
 import { AdminLoginPage } from '../features/admin/AdminLoginPage';
+import { AdminDashboardPage } from '../features/admin/AdminDashboardPage';
+import { AdminPlansPage } from '../features/admin/AdminPlansPage';
+import { AdminPlanBuilderPage } from '../features/admin/AdminPlanBuilderPage';
 import { AdminActivationsPage } from '../features/admin/AdminActivationsPage';
+import { AdminMembersPage } from '../features/admin/AdminMembersPage';
+import { AdminAuditPage } from '../features/admin/AdminAuditPage';
+import { AdminSettingsPage } from '../features/admin/AdminSettingsPage';
+import {
+  AdminAllocationsPlaceholder,
+  AdminCommissionsPlaceholder,
+  AdminNotificationsPlaceholder,
+  AdminPaymentsPlaceholder,
+  AdminReferralsPlaceholder,
+  AdminReportsPlaceholder,
+} from '../features/admin/AdminStagePages';
 import { DesignSystemShowcase } from '../features/design-system/DesignSystemShowcase';
 
 const queryClient = new QueryClient({
@@ -76,10 +91,24 @@ export function App() {
               <Route path="support" element={<MemberSupportPage />} />
             </Route>
 
-            {/* Separate Protected Admin Portal (not linked from Public or Member UI) */}
+            {/* Separate Protected Admin Portal — Single Slide-Out 14-Item Sidebar ONLY */}
             <Route path="admin/login" element={<AdminLoginPage />} />
-            <Route path="admin/activations" element={<AdminActivationsPage />} />
-            <Route path="admin/*" element={<Navigate to="/admin/activations" replace />} />
+            <Route path="admin" element={<AdminLayout />}>
+              <Route index element={<AdminDashboardPage />} />
+              <Route path="plans" element={<AdminPlansPage />} />
+              <Route path="plans/new" element={<AdminPlanBuilderPage />} />
+              <Route path="plans/:id/edit" element={<AdminPlanBuilderPage />} />
+              <Route path="activations" element={<AdminActivationsPage />} />
+              <Route path="members" element={<AdminMembersPage />} />
+              <Route path="payments" element={<AdminPaymentsPlaceholder />} />
+              <Route path="allocations" element={<AdminAllocationsPlaceholder />} />
+              <Route path="referrals" element={<AdminReferralsPlaceholder />} />
+              <Route path="commissions" element={<AdminCommissionsPlaceholder />} />
+              <Route path="reports" element={<AdminReportsPlaceholder />} />
+              <Route path="notifications" element={<AdminNotificationsPlaceholder />} />
+              <Route path="audit" element={<AdminAuditPage />} />
+              <Route path="settings" element={<AdminSettingsPage />} />
+            </Route>
 
             {/* Internal Phase 1 Design System Reference */}
             <Route path="design-system" element={<DesignSystemShowcase />} />

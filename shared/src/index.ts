@@ -3,3 +3,4 @@ export * from './money.js';
 export * from './publicPlans.js';
 export * from './auth.js';
 export * from './member.js';
+export * from './admin.js';

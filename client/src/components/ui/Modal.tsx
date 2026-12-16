@@ -8,11 +8,20 @@ interface ModalProps {
   onClose: () => void;
   title: string;
   subtitle?: string;
+  size?: 'md' | 'lg';
   children: ReactNode;
   footer?: ReactNode;
 }
 
-export function Modal({ open, onClose, title, subtitle, children, footer }: ModalProps) {
+export function Modal({
+  open,
+  onClose,
+  title,
+  subtitle,
+  size = 'md',
+  children,
+  footer,
+}: ModalProps) {
   useEffect(() => {
     if (!open) return;
     const handleKey = (e: KeyboardEvent) => {
@@ -44,7 +53,7 @@ export function Modal({ open, onClose, title, subtitle, children, footer }: Moda
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.97, y: 8 }}
             transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-            className="relative z-10 w-full max-w-lg rounded-modal border border-brand-border bg-brand-surface shadow-modal overflow-hidden"
+            className={`relative z-10 w-full ${size === 'lg' ? 'max-w-3xl' : 'max-w-lg'} rounded-modal border border-brand-border bg-brand-surface shadow-modal overflow-hidden`}
           >
             <div className="flex items-start justify-between gap-4 border-b border-brand-border px-5 py-4">
               <div>
