@@ -16,7 +16,13 @@ import {
   type ProofStorage,
 } from '../../storage/proofStorage.js';
 import { getLockedPlanDetailForEnrollment } from '../public/publicPlanCatalog.js';
+import {
+  getLeaderAdjustmentForEnrollmentMonth,
+  processCommissionForApprovedPayment,
+} from '../referrals/commissionEngine.js';
+import { DEFAULT_COMMISSION_POLICY } from '../../config/commissionPolicy.js';
 import { generateRecordId } from '../../security/tokens.js';
+import type { CommissionPolicySnapshot } from '@magizh/shared';
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -76,6 +82,24 @@ export function createMemberPaymentsRouter(
 
     const plan = store.data.plans.find((p) => p.id === enrollment.planId);
     const upiId = plan?.upiId ?? store.data.settings.defaultUpiId;
+    const lockedPlan = getLockedPlanDetailForEnrollment(
+      store.data.plans,
+      enrollment.planId,
+      enrollment.planVersionNumber,
+    );
+    const paidMonths = new Set(
+      store.data.paymentLedger
+        .filter((l) => l.enrollmentId === enrollment.id)
+        .map((l) => l.installmentMonth),
+    );
+    const nextRow =
+      lockedPlan?.monthlySchedules.find((s) => !paidMonths.has(s.monthNumber)) ??
+      lockedPlan?.monthlySchedules[lockedPlan.monthlySchedules.length - 1];
+    const targetMonth = nextRow?.monthNumber ?? 1;
+    const originalInstallmentPaise = nextRow?.installmentPaise ?? 0;
+    const adj = getLeaderAdjustmentForEnrollmentMonth(store, enrollment.id, targetMonth);
+    const commissionDeductionPaise = adj?.commissionDeductionPaise ?? 0;
+    const netAmountDuePaise = adj ? adj.netAmountDuePaise : originalInstallmentPaise;
 
     res.status(200).json({
       upiContext: {
@@ -84,6 +108,10 @@ export function createMemberPaymentsRouter(
         planName: enrollment.planName,
         upiId,
         payeeName: store.data.settings.organizationName,
+        targetMonth,
+        originalInstallmentPaise,
+        commissionDeductionPaise,
+        netAmountDuePaise,
       },
     });
   });
@@ -257,6 +285,7 @@ export function createAdminPaymentsRouter(
   store: ChitStore,
   proofStorage: ProofStorage,
   env: AppEnv,
+  commissionPolicy: CommissionPolicySnapshot = DEFAULT_COMMISSION_POLICY,
 ): Router {
   const router = Router();
   router.use(requireAdminAuth(store, env, 'payments.verify'));
@@ -443,6 +472,14 @@ export function createAdminPaymentsRouter(
     };
     store.data.paymentLedger.push(ledgerEntry);
 
+    // Trigger atomic, idempotent Referral Commission & Leader Deduction inside the same approval flow
+    const commissionOutcome = processCommissionForApprovedPayment(
+      store,
+      ledgerEntry,
+      submission,
+      commissionPolicy,
+    );
+
     store.recordAuditLog({
       adminUserId: req.adminAuth!.userId,
       action: 'PAYMENT_APPROVED',
@@ -456,6 +493,8 @@ export function createAdminPaymentsRouter(
         ledgerId: ledgerEntry.id,
         enrollmentCode: enrollment.enrollmentCode,
         installmentMonth: submission.installmentMonth,
+        commissionId: commissionOutcome.commissionRecord?.id ?? null,
+        commissionPaise: commissionOutcome.commissionRecord?.commissionPaise ?? 0,
       },
       reason: parsed.data.adminRemarks ?? 'Verified screenshot & UTR',
       ipAddress: req.ip ?? null,
@@ -474,6 +513,8 @@ export function createAdminPaymentsRouter(
       status: 'APPROVED',
       idempotentReplay: false,
       ledgerEntry,
+      commissionRecord: commissionOutcome.commissionRecord,
+      leaderAdjustment: commissionOutcome.leaderAdjustment,
       message: `Payment ${submission.utrNumber} approved and immutable ledger entry (${ledgerEntry.id}) created.`,
     });
   });

@@ -87,7 +87,10 @@ export function createAdminPortalRouter(store: ChitStore, env: AppEnv): Router {
       approvedPaymentsTotalPaise: approvedPayments.reduce((acc, e) => acc + e.amountPaise, 0),
       rejectedPaymentsCount: store.data.paymentSubmissions.filter((s) => s.status === 'REJECTED')
         .length,
-      referralCommissionTotalPaise: 0,
+      referralCommissionTotalPaise: store.data.commissionLedger.reduce(
+        (acc, c) => acc + c.commissionPaise,
+        0,
+      ),
     };
 
     res.status(200).json({ metrics });

@@ -3,6 +3,7 @@ import { dirname, resolve } from 'node:path';
 import type {
   AccountStatus,
   ApprovalStatus,
+  CommissionAdjustmentStatus,
   EnrollmentStatus,
   PortalScope,
 } from '@magizh/shared';
@@ -172,6 +173,40 @@ export interface StoredPaymentLedger {
   approvedAt: string;
 }
 
+export interface StoredCommissionLedger {
+  id: string;
+  paymentLedgerId: string;
+  paymentSubmissionId: string;
+  idempotencyKey: string;
+  payingMemberId: string;
+  referringMemberId: string;
+  enrollmentId: string;
+  planId: string;
+  paymentMonth: number;
+  eligiblePaymentSeqNo: number;
+  approvedPaymentPaise: number;
+  commissionRateBps: number;
+  commissionPaise: number;
+  cutoffEligible: boolean;
+  cutoffEvaluatedDateIst: string;
+  adjustmentStatus: CommissionAdjustmentStatus;
+  approvalStatus: ApprovalStatus;
+  calculatedAt: string;
+}
+
+export interface StoredLeaderAdjustment {
+  id: string;
+  leaderMemberId: string;
+  leaderEnrollmentId: string;
+  targetMonth: number;
+  originalInstallmentPaise: number;
+  commissionDeductionPaise: number;
+  netAmountDuePaise: number;
+  surplusHeldPaise: number;
+  commissionIds: string[];
+  updatedAt: string;
+}
+
 export interface StoredOrgSettings {
   organizationName: string;
   defaultUpiId: string;
@@ -196,6 +231,8 @@ export interface ChitStoreData {
   referralRelationships: StoredReferralRelationship[];
   paymentSubmissions: StoredPaymentSubmission[];
   paymentLedger: StoredPaymentLedger[];
+  commissionLedger: StoredCommissionLedger[];
+  leaderAdjustments: StoredLeaderAdjustment[];
   supportTickets: StoredSupportTicket[];
   auditLogs: StoredAuditLog[];
   notifications: StoredNotification[];
@@ -232,6 +269,8 @@ function createEmptyData(): ChitStoreData {
     referralRelationships: [],
     paymentSubmissions: [],
     paymentLedger: [],
+    commissionLedger: [],
+    leaderAdjustments: [],
     supportTickets: [],
     auditLogs: [],
     notifications: [],

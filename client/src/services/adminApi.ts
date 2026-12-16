@@ -2,15 +2,20 @@ import type {
   AccountStatus,
   AdminApprovePaymentInput,
   AdminAuditLogView,
+  AdminCorrectReferralInput,
   AdminDashboardMetrics,
   AdminMemberListItem,
   AdminPaymentSubmissionView,
   AdminPlanView,
+  AdminReferralTreeItem,
   AdminRejectPaymentInput,
   AdminSettingsUpdateInput,
   AdminSettingsView,
   AdminUpsertPlanInput,
+  CommissionPolicySnapshot,
+  LeaderAdjustmentView,
   PlanStatus,
+  ReferralCommissionLedgerView,
 } from '@magizh/shared';
 import { ApiError } from './publicApi';
 
@@ -150,4 +155,34 @@ export function rejectAdminPayment(id: string, input: AdminRejectPaymentInput) {
 
 export function getAdminPaymentProofUrl(submissionId: string): string {
   return `${ADMIN_API}/payments/${encodeURIComponent(submissionId)}/proof`;
+}
+
+export function fetchAdminReferrals() {
+  return adminRequest<{ referrals: AdminReferralTreeItem[]; count: number }>('/referrals');
+}
+
+export function correctAdminReferral(memberId: string, input: AdminCorrectReferralInput) {
+  return adminRequest<{
+    status: string;
+    referredMemberCode: string;
+    referrerMemberCode: string;
+    message: string;
+  }>(`/referrals/${encodeURIComponent(memberId)}/correct`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export function fetchAdminCommissions(filter = 'ALL') {
+  const qs = filter && filter !== 'ALL' ? `?filter=${encodeURIComponent(filter)}` : '';
+  return adminRequest<{
+    commissions: ReferralCommissionLedgerView[];
+    adjustments: LeaderAdjustmentView[];
+    policy: CommissionPolicySnapshot;
+    summary: {
+      totalEntries: number;
+      totalCommissionPaise: number;
+      totalHeldSurplusPaise: number;
+    };
+  }>(`/commissions${qs}`);
 }

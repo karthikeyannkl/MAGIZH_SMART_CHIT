@@ -22,6 +22,7 @@ import {
   getPublishedPlanFromStore,
   listPublishedPlansFromStore,
 } from '../public/publicPlanCatalog.js';
+import { getLeaderAdjustmentForEnrollmentMonth } from '../referrals/commissionEngine.js';
 import { generateRecordId } from '../../security/tokens.js';
 
 function maskAccountNumber(accountNumber: string): string {
@@ -127,9 +128,14 @@ export function createMemberRouter(store: ChitStore, env: AppEnv): Router {
       const dueRow = planDetail?.monthlySchedules.find(
         (s) => s.monthNumber === firstActive.currentMonth,
       );
+      const leaderAdj = getLeaderAdjustmentForEnrollmentMonth(
+        store,
+        firstActive.id,
+        firstActive.currentMonth,
+      );
       const breakdown = computeLeaderInstallmentBreakdown(
         firstActive.currentMonthInstallmentPaise,
-        0,
+        leaderAdj?.commissionDeductionPaise ?? 0,
       );
       nextPaymentDue = {
         enrollmentId: firstActive.id,
@@ -220,7 +226,15 @@ export function createMemberRouter(store: ChitStore, env: AppEnv): Router {
     );
     const schedules = planDetail?.monthlySchedules ?? [];
     const dueRow = schedules.find((s) => s.monthNumber === card.currentMonth);
-    const breakdown = computeLeaderInstallmentBreakdown(card.currentMonthInstallmentPaise, 0);
+    const leaderAdj = getLeaderAdjustmentForEnrollmentMonth(
+      store,
+      enrollment.id,
+      card.currentMonth,
+    );
+    const breakdown = computeLeaderInstallmentBreakdown(
+      card.currentMonthInstallmentPaise,
+      leaderAdj?.commissionDeductionPaise ?? 0,
+    );
 
     const paymentHistory: MemberPaymentHistoryItem[] = store.data.paymentSubmissions
       .filter((s) => s.enrollmentId === enrollment.id && s.memberId === memberId)
@@ -375,6 +389,19 @@ export function createMemberRouter(store: ChitStore, env: AppEnv): Router {
         .map((e) => e.memberId),
     ).size;
 
+    const myCommissions = store.data.commissionLedger.filter(
+      (c) => c.referringMemberId === memberId,
+    );
+    const commissionPendingPaise = myCommissions
+      .filter((c) => c.adjustmentStatus === 'PENDING' || c.adjustmentStatus === 'ON_HOLD_PENDING_POLICY')
+      .reduce((acc, c) => acc + c.commissionPaise, 0);
+    const commissionApprovedPaise = myCommissions
+      .filter((c) => c.approvalStatus === 'APPROVED')
+      .reduce((acc, c) => acc + c.commissionPaise, 0);
+    const commissionAdjustedOrPaidPaise = myCommissions
+      .filter((c) => c.adjustmentStatus === 'APPLIED_TO_SAME_MONTH_INSTALLMENT')
+      .reduce((acc, c) => acc + c.commissionPaise, 0);
+
     const dashboard: MemberReferralDashboardView = {
       referralCode: profile.referralCode,
       referralPath: `/chit/plans?ref=${encodeURIComponent(profile.referralCode)}`,
@@ -382,9 +409,9 @@ export function createMemberRouter(store: ChitStore, env: AppEnv): Router {
       activeReferrals: directReferrals.filter((r) => r.accountStatus === 'ACTIVE').length,
       pendingReferrals: directReferrals.filter((r) => r.accountStatus === 'PENDING').length,
       referralsWithApprovedPayments,
-      commissionPendingPaise: 0,
-      commissionApprovedPaise: 0,
-      commissionAdjustedOrPaidPaise: 0,
+      commissionPendingPaise,
+      commissionApprovedPaise,
+      commissionAdjustedOrPaidPaise,
       directReferrals,
     };
 

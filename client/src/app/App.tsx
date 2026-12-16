@@ -35,13 +35,13 @@ import { AdminPlanBuilderPage } from '../features/admin/AdminPlanBuilderPage';
 import { AdminActivationsPage } from '../features/admin/AdminActivationsPage';
 import { AdminMembersPage } from '../features/admin/AdminMembersPage';
 import { AdminPaymentsPage } from '../features/admin/AdminPaymentsPage';
+import { AdminReferralsPage } from '../features/admin/AdminReferralsPage';
+import { AdminCommissionsPage } from '../features/admin/AdminCommissionsPage';
 import { AdminAuditPage } from '../features/admin/AdminAuditPage';
 import { AdminSettingsPage } from '../features/admin/AdminSettingsPage';
 import {
   AdminAllocationsPlaceholder,
-  AdminCommissionsPlaceholder,
   AdminNotificationsPlaceholder,
-  AdminReferralsPlaceholder,
   AdminReportsPlaceholder,
 } from '../features/admin/AdminStagePages';
 import { DesignSystemShowcase } from '../features/design-system/DesignSystemShowcase';
@@ -102,8 +102,8 @@ export function App() {
               <Route path="members" element={<AdminMembersPage />} />
               <Route path="payments" element={<AdminPaymentsPage />} />
               <Route path="allocations" element={<AdminAllocationsPlaceholder />} />
-              <Route path="referrals" element={<AdminReferralsPlaceholder />} />
-              <Route path="commissions" element={<AdminCommissionsPlaceholder />} />
+              <Route path="referrals" element={<AdminReferralsPage />} />
+              <Route path="commissions" element={<AdminCommissionsPage />} />
               <Route path="reports" element={<AdminReportsPlaceholder />} />
               <Route path="notifications" element={<AdminNotificationsPlaceholder />} />
               <Route path="audit" element={<AdminAuditPage />} />

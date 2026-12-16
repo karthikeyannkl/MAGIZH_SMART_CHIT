@@ -1,4 +1,5 @@
 import type {
+  LeaderAdjustmentView,
   MemberAdditionalPlanRequestInput,
   MemberBankDetailsInput,
   MemberBankDetailsView,
@@ -12,6 +13,7 @@ import type {
   MemberSupportTicketInput,
   MemberSupportTicketView,
   PublicPlanSummary,
+  ReferralCommissionLedgerView,
 } from '@magizh/shared';
 import { ApiError } from './publicApi';
 
@@ -123,8 +125,19 @@ export function fetchMemberUpiContext(enrollmentId: string) {
       planName: string;
       upiId: string;
       payeeName: string;
+      targetMonth: number;
+      originalInstallmentPaise: number;
+      commissionDeductionPaise: number;
+      netAmountDuePaise: number;
     };
   }>(`/payments/upi-context/${encodeURIComponent(enrollmentId)}`);
+}
+
+export function fetchMemberCommissions() {
+  return memberRequest<{
+    commissions: ReferralCommissionLedgerView[];
+    adjustments: LeaderAdjustmentView[];
+  }>('/referrals/commissions');
 }
 
 export async function submitMemberPaymentProof(params: {

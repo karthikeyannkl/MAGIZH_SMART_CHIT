@@ -73,6 +73,12 @@ export function MemberPaymentsPage() {
   });
 
   useEffect(() => {
+    if (upiData?.upiContext) {
+      setAmountRupees(String(paiseToRupees(upiData.upiContext.netAmountDuePaise)));
+    }
+  }, [upiData?.upiContext?.enrollmentId, upiData?.upiContext?.netAmountDuePaise]);
+
+  useEffect(() => {
     return () => {
       if (proofPreviewUrl) URL.revokeObjectURL(proofPreviewUrl);
     };
@@ -255,19 +261,29 @@ export function MemberPaymentsPage() {
               <div>
                 <p className="text-xs text-brand-muted">Original Installment</p>
                 <p className="mt-1 text-lg font-bold text-brand-ink">
-                  <CurrencyDisplay paise={activeEnrollment.currentMonthInstallmentPaise} />
+                  <CurrencyDisplay
+                    paise={
+                      upiContext?.originalInstallmentPaise ??
+                      activeEnrollment.currentMonthInstallmentPaise
+                    }
+                  />
                 </p>
               </div>
               <div>
                 <p className="text-xs text-brand-muted">Commission Deduction</p>
                 <p className="mt-1 text-lg font-bold text-brand-emerald">
-                  − <CurrencyDisplay paise={0} />
+                  − <CurrencyDisplay paise={upiContext?.commissionDeductionPaise ?? 0} />
                 </p>
               </div>
               <div>
                 <p className="text-xs text-brand-muted">Net Amount Due</p>
                 <p className="mt-1 text-lg font-bold text-brand-forest">
-                  <CurrencyDisplay paise={activeEnrollment.currentMonthInstallmentPaise} />
+                  <CurrencyDisplay
+                    paise={
+                      upiContext?.netAmountDuePaise ??
+                      activeEnrollment.currentMonthInstallmentPaise
+                    }
+                  />
                 </p>
               </div>
             </div>
