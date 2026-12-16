@@ -2,6 +2,7 @@ import cors from 'cors';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import helmet from 'helmet';
 import { type AppEnv } from './config/env.js';
+import { createPublicRouter } from './modules/public/public.routes.js';
 
 export function createApp(env: AppEnv): Express {
   const app = express();
@@ -22,11 +23,13 @@ export function createApp(env: AppEnv): Express {
     res.status(200).json({
       status: 'ok',
       service: 'magizh-smart-chit-api',
-      phase: 'phase-1-foundation',
+      phase: 'phase-2-public-website',
       timezone: env.APP_TIMEZONE,
       timestamp: new Date().toISOString(),
     });
   });
+
+  app.use(`${apiBase}/public`, createPublicRouter());
 
   app.use((_req: Request, res: Response) => {
     res.status(404).json({

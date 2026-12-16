@@ -8,6 +8,7 @@ export type FinancialStatus =
   | 'REJECTED'
   | 'DRAFT'
   | 'CLOSED'
+  | 'ARCHIVED'
   | 'SUSPENDED';
 
 const statusConfig: Record<FinancialStatus, { label: string; styles: string; dot: string }> = {
@@ -48,6 +49,11 @@ const statusConfig: Record<FinancialStatus, { label: string; styles: string; dot
   },
   CLOSED: {
     label: 'Closed',
+    styles: 'bg-brand-cream text-brand-muted border-brand-border',
+    dot: 'bg-brand-muted',
+  },
+  ARCHIVED: {
+    label: 'Archived',
     styles: 'bg-brand-cream text-brand-muted border-brand-border',
     dot: 'bg-brand-muted',
   },
