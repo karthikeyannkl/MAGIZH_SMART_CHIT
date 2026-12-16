@@ -1,8 +1,10 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
-export default defineConfig({
-  base: '/chit/',
+export default defineConfig(({ mode }) => ({
+  // Production & Staging strictly preserve '/chit/'.
+  // Isolated root-domain preview mode (--mode preview) uses '/'.
+  base: mode === 'preview' ? '/' : '/chit/',
   plugins: [react()],
   build: {
     rollupOptions: {
@@ -36,4 +38,4 @@ export default defineConfig({
       },
     },
   },
-});
+}));

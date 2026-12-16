@@ -6,8 +6,10 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -p tsconfig.json --noEmit && vite build",
+    "build:preview": "tsc -p tsconfig.json --noEmit && vite build --mode preview",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "preview:root": "vite preview --mode preview"
   },
   "dependencies": {
     "@magizh/shared": "*",

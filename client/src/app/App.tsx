@@ -166,11 +166,14 @@ function RouteFallback() {
   );
 }
 
+// Uses '/chit' in default/production builds and '/' only in isolated '--mode preview' builds.
+const routerBasename = import.meta.env.BASE_URL.replace(/\/+$/, '') || '/';
+
 export function App() {
   return (
     <MotionConfig reducedMotion="user">
       <QueryClientProvider client={queryClient}>
-        <BrowserRouter basename="/chit">
+        <BrowserRouter basename={routerBasename}>
           <Suspense fallback={<RouteFallback />}>
             <Routes>
               {/* Public Website (100% accessible without login) */}
