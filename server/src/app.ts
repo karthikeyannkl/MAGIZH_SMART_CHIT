@@ -48,16 +48,61 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): {
     options.proofStorage ?? new ProofStorage({ persist: options.storeOptions?.persist ?? true });
   const app = express();
 
+  const allowedOrigins = new Set(
+    env.CLIENT_ORIGIN.split(',')
+      .map((o) => o.trim().replace(/\/$/, ''))
+      .filter(Boolean),
+  );
+
   app.disable('x-powered-by');
-  app.use(helmet());
+  app.use(
+    helmet({
+      frameguard: { action: 'deny' },
+      referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
+    }),
+  );
   app.use(
     cors({
-      origin: env.CLIENT_ORIGIN,
+      origin: (origin, callback) => {
+        if (!origin || allowedOrigins.has(origin.replace(/\/$/, ''))) {
+          callback(null, true);
+          return;
+        }
+        callback(null, false);
+      },
       credentials: true,
     }),
   );
   app.use(cookieParser());
   app.use(express.json({ limit: '1mb' }));
+
+  // CSRF Origin defense-in-depth for state-changing requests (paired with SameSite=Lax HttpOnly cookies)
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const method = req.method.toUpperCase();
+    if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
+      next();
+      return;
+    }
+    const originHeader = req.get('origin');
+    if (originHeader) {
+      const normalized = originHeader.trim().replace(/\/$/, '');
+      const hostOrigin = req.get('host') ? `${req.protocol}://${req.get('host')}` : '';
+      if (!allowedOrigins.has(normalized) && normalized !== hostOrigin) {
+        res.status(403).json({
+          error: 'CSRF_ORIGIN_DENIED',
+          message: 'Cross-origin state-changing requests are not permitted.',
+        });
+        return;
+      }
+    }
+    next();
+  });
+
+  const noStorePrivateData = (_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+    res.setHeader('Pragma', 'no-cache');
+    next();
+  };
 
   app.use(async (_req: Request, _res: Response, next: NextFunction) => {
     try {
@@ -88,7 +133,7 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): {
     res.status(200).json({
       status: 'ok',
       service: 'magizh-smart-chit-api',
-      phase: 'phase-9-reports-notifications',
+      phase: 'phase-10-qa-security-verified',
       timezone: env.APP_TIMEZONE,
       timestamp: new Date().toISOString(),
     });
@@ -98,19 +143,19 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): {
 
   app.use(`${apiBase}/public`, createPublicRouter(store));
   app.use(`${apiBase}/public`, authRateLimiter, createPublicActivationRouter(store));
-  app.use(`${apiBase}/auth`, authRateLimiter, createAuthRouter(store, env));
-  app.use(`${apiBase}/member`, createMemberRouter(store, env));
-  app.use(`${apiBase}/member`, createMemberPaymentsRouter(store, proofStorage, env));
-  app.use(`${apiBase}/member`, createMemberReferralsRouter(store, env));
-  app.use(`${apiBase}/member`, createMemberAllocationsRouter(store, env));
-  app.use(`${apiBase}/member`, createMemberNotificationsRouter(store, env));
-  app.use(`${apiBase}/admin`, createAdminActivationsRouter(store, env));
-  app.use(`${apiBase}/admin`, createAdminPortalRouter(store, env));
-  app.use(`${apiBase}/admin`, createAdminPaymentsRouter(store, proofStorage, env, commissionPolicy));
-  app.use(`${apiBase}/admin`, createAdminReferralsRouter(store, env, commissionPolicy));
-  app.use(`${apiBase}/admin`, createAdminAllocationsRouter(store, env));
-  app.use(`${apiBase}/admin`, createAdminReportsRouter(store, env));
-  app.use(`${apiBase}/admin`, createAdminNotificationsRouter(store, env));
+  app.use(`${apiBase}/auth`, noStorePrivateData, authRateLimiter, createAuthRouter(store, env));
+  app.use(`${apiBase}/member`, noStorePrivateData, createMemberRouter(store, env));
+  app.use(`${apiBase}/member`, noStorePrivateData, createMemberPaymentsRouter(store, proofStorage, env));
+  app.use(`${apiBase}/member`, noStorePrivateData, createMemberReferralsRouter(store, env));
+  app.use(`${apiBase}/member`, noStorePrivateData, createMemberAllocationsRouter(store, env));
+  app.use(`${apiBase}/member`, noStorePrivateData, createMemberNotificationsRouter(store, env));
+  app.use(`${apiBase}/admin`, noStorePrivateData, createAdminActivationsRouter(store, env));
+  app.use(`${apiBase}/admin`, noStorePrivateData, createAdminPortalRouter(store, env));
+  app.use(`${apiBase}/admin`, noStorePrivateData, createAdminPaymentsRouter(store, proofStorage, env, commissionPolicy));
+  app.use(`${apiBase}/admin`, noStorePrivateData, createAdminReferralsRouter(store, env, commissionPolicy));
+  app.use(`${apiBase}/admin`, noStorePrivateData, createAdminAllocationsRouter(store, env));
+  app.use(`${apiBase}/admin`, noStorePrivateData, createAdminReportsRouter(store, env));
+  app.use(`${apiBase}/admin`, noStorePrivateData, createAdminNotificationsRouter(store, env));
 
   app.use((_req: Request, res: Response) => {
     res.status(404).json({
