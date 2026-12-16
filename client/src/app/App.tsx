@@ -5,12 +5,17 @@ import { PublicLayout } from '../components/layout/PublicLayout';
 import { HomePage } from '../features/public/HomePage';
 import { PlansPage } from '../features/public/PlansPage';
 import { PlanDetailPage } from '../features/public/PlanDetailPage';
+import { PlanActivatePage } from '../features/public/PlanActivatePage';
 import { HowItWorksPage } from '../features/public/HowItWorksPage';
 import { BenefitsPage } from '../features/public/BenefitsPage';
 import { TermsPage } from '../features/public/TermsPage';
 import { ContactPage } from '../features/public/ContactPage';
-import { PlanActivatePreviewPage } from '../features/public/PlanActivatePreviewPage';
-import { MemberLoginPreviewPage } from '../features/public/MemberLoginPreviewPage';
+import { MemberLoginPage } from '../features/auth/MemberLoginPage';
+import { ForgotPasswordPage } from '../features/auth/ForgotPasswordPage';
+import { ResetPasswordPage } from '../features/auth/ResetPasswordPage';
+import { MemberPortalShell } from '../features/member/MemberPortalShell';
+import { AdminLoginPage } from '../features/admin/AdminLoginPage';
+import { AdminActivationsPage } from '../features/admin/AdminActivationsPage';
 import { DesignSystemShowcase } from '../features/design-system/DesignSystemShowcase';
 
 const queryClient = new QueryClient({
@@ -33,13 +38,23 @@ export function App() {
               <Route index element={<HomePage />} />
               <Route path="plans" element={<PlansPage />} />
               <Route path="plans/:slug" element={<PlanDetailPage />} />
-              <Route path="plans/:slug/activate" element={<PlanActivatePreviewPage />} />
+              <Route path="plans/:slug/activate" element={<PlanActivatePage />} />
               <Route path="how-it-works" element={<HowItWorksPage />} />
               <Route path="benefits" element={<BenefitsPage />} />
               <Route path="terms" element={<TermsPage />} />
               <Route path="contact" element={<ContactPage />} />
-              <Route path="login" element={<MemberLoginPreviewPage />} />
+              <Route path="login" element={<MemberLoginPage />} />
+              <Route path="forgot-password" element={<ForgotPasswordPage />} />
+              <Route path="reset-password" element={<ResetPasswordPage />} />
             </Route>
+
+            {/* Separate Protected Member Portal */}
+            <Route path="member/*" element={<MemberPortalShell />} />
+
+            {/* Separate Protected Admin Portal (not linked from Public or Member UI) */}
+            <Route path="admin/login" element={<AdminLoginPage />} />
+            <Route path="admin/activations" element={<AdminActivationsPage />} />
+            <Route path="admin/*" element={<Navigate to="/admin/activations" replace />} />
 
             {/* Internal Phase 1 Design System Reference */}
             <Route path="design-system" element={<DesignSystemShowcase />} />

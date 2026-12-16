@@ -1,0 +1,297 @@
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import type {
+  AccountStatus,
+  ApprovalStatus,
+  EnrollmentStatus,
+  PortalScope,
+} from '@magizh/shared';
+import { hashPassword } from '../security/password.js';
+import { generateRecordId } from '../security/tokens.js';
+import { formatMemberCode, formatReferralCode } from '../config/idFormat.js';
+
+export interface StoredUser {
+  id: string;
+  mobile: string;
+  email: string;
+  passwordHash: string;
+  userType: PortalScope;
+  status: AccountStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StoredMemberProfile {
+  userId: string;
+  memberCode: string;
+  fullName: string;
+  townCity: string;
+  referralCode: string;
+  bankAccountHolder: string | null;
+  bankName: string | null;
+  accountNumberMasked: string | null;
+  ifscCode: string | null;
+  upiId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StoredAdminUser {
+  userId: string;
+  fullName: string;
+  roleName: string;
+  permissions: string[];
+  createdAt: string;
+}
+
+export interface StoredSession {
+  id: string;
+  userId: string;
+  portalScope: PortalScope;
+  tokenHash: string;
+  expiresAt: string;
+  revokedAt: string | null;
+  ipAddress: string | null;
+  userAgent: string | null;
+  createdAt: string;
+}
+
+export interface StoredPasswordResetToken {
+  id: string;
+  userId: string;
+  tokenHash: string;
+  expiresAt: string;
+  usedAt: string | null;
+  createdAt: string;
+}
+
+export interface StoredActivationRequest {
+  id: string;
+  memberId: string;
+  planId: string;
+  planSlug: string;
+  planCode: string;
+  planName: string;
+  planVersionNumber: number;
+  durationMonths: number;
+  submittedReferralCode: string | null;
+  status: ApprovalStatus;
+  adminNote: string | null;
+  reviewedByAdminId: string | null;
+  reviewedAt: string | null;
+  createdAt: string;
+}
+
+export interface StoredEnrollment {
+  id: string;
+  memberId: string;
+  planId: string;
+  planSlug: string;
+  planCode: string;
+  planName: string;
+  planVersionNumber: number;
+  durationMonths: number;
+  enrollmentCode: string;
+  status: EnrollmentStatus;
+  activatedAt: string;
+  activatedByAdminId: string;
+}
+
+export interface StoredReferralRelationship {
+  id: string;
+  referredMemberId: string;
+  referrerMemberId: string;
+  createdFromRequestId: string | null;
+  lockedAt: string;
+}
+
+export interface StoredAuditLog {
+  id: string;
+  adminUserId: string;
+  action: string;
+  entityType: string;
+  entityId: string;
+  oldValues: Record<string, unknown> | null;
+  newValues: Record<string, unknown> | null;
+  reason: string | null;
+  ipAddress: string | null;
+  createdAt: string;
+}
+
+export interface StoredNotification {
+  id: string;
+  userId: string;
+  category: string;
+  title: string;
+  body: string;
+  readAt: string | null;
+  createdAt: string;
+}
+
+export interface ChitStoreData {
+  nextMemberSequence: number;
+  nextEnrollmentSequence: number;
+  users: StoredUser[];
+  memberProfiles: StoredMemberProfile[];
+  adminUsers: StoredAdminUser[];
+  sessions: StoredSession[];
+  passwordResetTokens: StoredPasswordResetToken[];
+  activationRequests: StoredActivationRequest[];
+  enrollments: StoredEnrollment[];
+  referralRelationships: StoredReferralRelationship[];
+  auditLogs: StoredAuditLog[];
+  notifications: StoredNotification[];
+}
+
+export interface ChitStoreOptions {
+  persist?: boolean;
+  filePath?: string;
+  seedDevAdmin?: boolean;
+  devAdminEmail?: string;
+  devAdminPassword?: string;
+}
+
+function createEmptyData(): ChitStoreData {
+  return {
+    nextMemberSequence: 1,
+    nextEnrollmentSequence: 1,
+    users: [],
+    memberProfiles: [],
+    adminUsers: [],
+    sessions: [],
+    passwordResetTokens: [],
+    activationRequests: [],
+    enrollments: [],
+    referralRelationships: [],
+    auditLogs: [],
+    notifications: [],
+  };
+}
+
+/**
+ * Isolated MAGIZH SMART CHIT Data Store (mirrors server/prisma/schema.prisma 1:1).
+ * Uses atomic temp-file rename persistence in local dev (`server/private_data/`)
+ * and pure in-memory isolation when `persist: false` in automated tests.
+ */
+export class ChitStore {
+  public data: ChitStoreData;
+  private readonly persist: boolean;
+  private readonly filePath: string;
+  private readyPromise: Promise<void>;
+
+  constructor(options: ChitStoreOptions = {}) {
+    this.persist = options.persist ?? true;
+    this.filePath =
+      options.filePath ?? resolve(process.cwd(), 'private_data', 'magizh-chit-dev-store.json');
+    this.data = this.loadInitialData();
+    this.readyPromise = this.bootstrapAdminIfNeeded(options);
+  }
+
+  public async ready(): Promise<void> {
+    await this.readyPromise;
+  }
+
+  private loadInitialData(): ChitStoreData {
+    if (!this.persist) return createEmptyData();
+    try {
+      if (existsSync(this.filePath)) {
+        const raw = readFileSync(this.filePath, 'utf8');
+        const parsed = JSON.parse(raw) as Partial<ChitStoreData>;
+        return { ...createEmptyData(), ...parsed };
+      }
+    } catch {
+      // Fall back cleanly if file does not exist or is unreadable on first run
+    }
+    return createEmptyData();
+  }
+
+  private async bootstrapAdminIfNeeded(options: ChitStoreOptions): Promise<void> {
+    const shouldSeed = options.seedDevAdmin ?? true;
+    if (!shouldSeed) return;
+    if (this.data.adminUsers.length > 0) return;
+
+    const adminEmail = (options.devAdminEmail ?? 'admin@magizhgroups.in').toLowerCase();
+    const adminPassword = options.devAdminPassword ?? 'Admin@Magizh2026!';
+    const now = new Date().toISOString();
+    const userId = generateRecordId('usr_adm');
+    const passwordHash = await hashPassword(adminPassword);
+
+    this.data.users.push({
+      id: userId,
+      mobile: '9000000001',
+      email: adminEmail,
+      passwordHash,
+      userType: 'ADMIN',
+      status: 'ACTIVE',
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    this.data.adminUsers.push({
+      userId,
+      fullName: 'MAGIZH Super Administrator',
+      roleName: 'SUPER_ADMIN',
+      permissions: [
+        'plans.read',
+        'plans.write',
+        'activations.review',
+        'members.read',
+        'members.write',
+        'payments.verify',
+        'referrals.manage',
+        'commissions.manage',
+        'allocations.manage',
+        'reports.read',
+        'audit.read',
+        'settings.write',
+      ],
+      createdAt: now,
+    });
+
+    this.save();
+  }
+
+  public save(): void {
+    if (!this.persist) return;
+    const dir = dirname(this.filePath);
+    if (!existsSync(dir)) {
+      mkdirSync(dir, { recursive: true });
+    }
+    const tmp = `${this.filePath}.tmp`;
+    writeFileSync(tmp, JSON.stringify(this.data, null, 2), 'utf8');
+    renameSync(tmp, this.filePath);
+  }
+
+  public allocateNextMemberIdentity(): { memberCode: string; referralCode: string } {
+    const seq = this.data.nextMemberSequence++;
+    const memberCode = formatMemberCode(seq);
+    const referralCode = formatReferralCode(memberCode);
+    return { memberCode, referralCode };
+  }
+
+  public allocateNextEnrollmentCode(planCode: string): string {
+    const seq = this.data.nextEnrollmentSequence++;
+    return `${planCode}-E${String(seq).padStart(5, '0')}`;
+  }
+
+  public recordAuditLog(entry: Omit<StoredAuditLog, 'id' | 'createdAt'>): StoredAuditLog {
+    const log: StoredAuditLog = {
+      id: generateRecordId('aud'),
+      ...entry,
+      createdAt: new Date().toISOString(),
+    };
+    this.data.auditLogs.push(log);
+    return log;
+  }
+
+  public addNotification(entry: Omit<StoredNotification, 'id' | 'readAt' | 'createdAt'>): StoredNotification {
+    const notif: StoredNotification = {
+      id: generateRecordId('ntf'),
+      ...entry,
+      readAt: null,
+      createdAt: new Date().toISOString(),
+    };
+    this.data.notifications.push(notif);
+    return notif;
+  }
+}

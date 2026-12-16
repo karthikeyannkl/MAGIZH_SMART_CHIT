@@ -18,8 +18,9 @@ shared/dist/
 server/.env
 client/.env
 
-# Private uploads & runtime logs
+# Private uploads, isolated dev data & runtime logs
 server/private_uploads/
+server/private_data/
 *.log
 npm-debug.log*
 

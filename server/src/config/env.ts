@@ -7,6 +7,10 @@ const envSchema = z.object({
   PORT: z.coerce.number().int().positive().default(4001),
   CLIENT_ORIGIN: z.string().default('http://localhost:5173'),
   APP_TIMEZONE: z.string().default('Asia/Kolkata'),
+  MEMBER_COOKIE_NAME: z.string().default('magizh_chit_member_sid'),
+  ADMIN_COOKIE_NAME: z.string().default('magizh_chit_admin_sid'),
+  MEMBER_SESSION_HOURS: z.coerce.number().int().positive().default(24),
+  ADMIN_SESSION_HOURS: z.coerce.number().int().positive().default(4),
 });
 
 export type AppEnv = z.infer<typeof envSchema>;

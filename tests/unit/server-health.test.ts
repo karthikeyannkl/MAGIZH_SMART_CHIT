@@ -15,7 +15,7 @@ describe('MAGIZH SMART CHIT API — Phase 1 Foundation Health Check', () => {
       CLIENT_ORIGIN: 'http://localhost:5173',
       APP_TIMEZONE: 'Asia/Kolkata',
     });
-    const app = createApp(env);
+    const { app } = createApp(env, { storeOptions: { persist: false } });
     await new Promise<void>((resolve) => {
       server = app.listen(0, () => {
         const addr = server.address();
