@@ -4,6 +4,7 @@ import type {
   AccountStatus,
   ApprovalStatus,
   CommissionAdjustmentStatus,
+  EligibilitySnapshot,
   EnrollmentStatus,
   PortalScope,
 } from '@magizh/shared';
@@ -207,6 +208,36 @@ export interface StoredLeaderAdjustment {
   updatedAt: string;
 }
 
+export interface StoredSeatAllocationRequest {
+  id: string;
+  enrollmentId: string;
+  memberId: string;
+  planId: string;
+  planName: string;
+  requestedMonth: number;
+  publishedPrizePaise: number;
+  eligibilitySnapshot: EligibilitySnapshot;
+  memberNote: string | null;
+  status: ApprovalStatus;
+  adminRemarks: string | null;
+  reviewedByAdminId: string | null;
+  reviewedAt: string | null;
+  createdAt: string;
+}
+
+export interface StoredSeatAllocationRecord {
+  id: string;
+  requestId: string;
+  enrollmentId: string;
+  memberId: string;
+  planId: string;
+  seatNumber: number;
+  allocatedMonth: number;
+  prizePaise: number;
+  approvedByAdminId: string;
+  allocatedAt: string;
+}
+
 export interface StoredOrgSettings {
   organizationName: string;
   defaultUpiId: string;
@@ -233,6 +264,8 @@ export interface ChitStoreData {
   paymentLedger: StoredPaymentLedger[];
   commissionLedger: StoredCommissionLedger[];
   leaderAdjustments: StoredLeaderAdjustment[];
+  seatAllocationRequests: StoredSeatAllocationRequest[];
+  seatAllocationRecords: StoredSeatAllocationRecord[];
   supportTickets: StoredSupportTicket[];
   auditLogs: StoredAuditLog[];
   notifications: StoredNotification[];
@@ -271,6 +304,8 @@ function createEmptyData(): ChitStoreData {
     paymentLedger: [],
     commissionLedger: [],
     leaderAdjustments: [],
+    seatAllocationRequests: [],
+    seatAllocationRecords: [],
     supportTickets: [],
     auditLogs: [],
     notifications: [],

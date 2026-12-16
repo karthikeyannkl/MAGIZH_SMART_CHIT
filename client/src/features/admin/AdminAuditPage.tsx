@@ -85,6 +85,9 @@ export function AdminAuditPage() {
           <option value="PAYMENT_APPROVED">PAYMENT_APPROVED</option>
           <option value="PAYMENT_REJECTED">PAYMENT_REJECTED</option>
           <option value="REFERRAL_CORRECTED">REFERRAL_CORRECTED</option>
+          <option value="SEAT_ALLOCATION_APPROVED">SEAT_ALLOCATION_APPROVED</option>
+          <option value="SEAT_ALLOCATION_REJECTED">SEAT_ALLOCATION_REJECTED</option>
+          <option value="PLAN_SEAT_LIMIT_UPDATED">PLAN_SEAT_LIMIT_UPDATED</option>
           <option value="MEMBER_STATUS_UPDATED">MEMBER_STATUS_UPDATED</option>
           <option value="SETTINGS_UPDATED">SETTINGS_UPDATED</option>
         </select>

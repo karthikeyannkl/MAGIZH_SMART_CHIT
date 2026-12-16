@@ -19,6 +19,10 @@ import {
   createAdminReferralsRouter,
   createMemberReferralsRouter,
 } from './modules/referrals/referrals.routes.js';
+import {
+  createAdminAllocationsRouter,
+  createMemberAllocationsRouter,
+} from './modules/allocations/allocations.routes.js';
 import { DEFAULT_COMMISSION_POLICY } from './config/commissionPolicy.js';
 import type { CommissionPolicySnapshot } from '@magizh/shared';
 
@@ -79,7 +83,7 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): {
     res.status(200).json({
       status: 'ok',
       service: 'magizh-smart-chit-api',
-      phase: 'phase-7-referral-commission-engine',
+      phase: 'phase-8-seat-prize-allocation',
       timezone: env.APP_TIMEZONE,
       timestamp: new Date().toISOString(),
     });
@@ -93,10 +97,12 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): {
   app.use(`${apiBase}/member`, createMemberRouter(store, env));
   app.use(`${apiBase}/member`, createMemberPaymentsRouter(store, proofStorage, env));
   app.use(`${apiBase}/member`, createMemberReferralsRouter(store, env));
+  app.use(`${apiBase}/member`, createMemberAllocationsRouter(store, env));
   app.use(`${apiBase}/admin`, createAdminActivationsRouter(store, env));
   app.use(`${apiBase}/admin`, createAdminPortalRouter(store, env));
   app.use(`${apiBase}/admin`, createAdminPaymentsRouter(store, proofStorage, env, commissionPolicy));
   app.use(`${apiBase}/admin`, createAdminReferralsRouter(store, env, commissionPolicy));
+  app.use(`${apiBase}/admin`, createAdminAllocationsRouter(store, env));
 
   app.use((_req: Request, res: Response) => {
     res.status(404).json({

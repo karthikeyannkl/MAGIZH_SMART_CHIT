@@ -23,8 +23,8 @@ import { MemberProfilePage } from '../features/member/MemberProfilePage';
 import { MemberSupportPage } from '../features/member/MemberSupportPage';
 import { MemberReferralsPage } from '../features/member/MemberReferralsPage';
 import { MemberPaymentsPage } from '../features/member/MemberPaymentsPage';
+import { MemberAllocationsPage } from '../features/member/MemberAllocationsPage';
 import {
-  MemberAllocationsPage,
   MemberCommissionsPage,
   MemberPaymentHistoryPage,
 } from '../features/member/MemberSectionPages';
@@ -35,12 +35,12 @@ import { AdminPlanBuilderPage } from '../features/admin/AdminPlanBuilderPage';
 import { AdminActivationsPage } from '../features/admin/AdminActivationsPage';
 import { AdminMembersPage } from '../features/admin/AdminMembersPage';
 import { AdminPaymentsPage } from '../features/admin/AdminPaymentsPage';
+import { AdminAllocationsPage } from '../features/admin/AdminAllocationsPage';
 import { AdminReferralsPage } from '../features/admin/AdminReferralsPage';
 import { AdminCommissionsPage } from '../features/admin/AdminCommissionsPage';
 import { AdminAuditPage } from '../features/admin/AdminAuditPage';
 import { AdminSettingsPage } from '../features/admin/AdminSettingsPage';
 import {
-  AdminAllocationsPlaceholder,
   AdminNotificationsPlaceholder,
   AdminReportsPlaceholder,
 } from '../features/admin/AdminStagePages';
@@ -101,7 +101,7 @@ export function App() {
               <Route path="activations" element={<AdminActivationsPage />} />
               <Route path="members" element={<AdminMembersPage />} />
               <Route path="payments" element={<AdminPaymentsPage />} />
-              <Route path="allocations" element={<AdminAllocationsPlaceholder />} />
+              <Route path="allocations" element={<AdminAllocationsPage />} />
               <Route path="referrals" element={<AdminReferralsPage />} />
               <Route path="commissions" element={<AdminCommissionsPage />} />
               <Route path="reports" element={<AdminReportsPlaceholder />} />

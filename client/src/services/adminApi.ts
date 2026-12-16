@@ -1,17 +1,23 @@
 import type {
   AccountStatus,
+  AdminApproveAllocationInput,
   AdminApprovePaymentInput,
   AdminAuditLogView,
   AdminCorrectReferralInput,
   AdminDashboardMetrics,
   AdminMemberListItem,
   AdminPaymentSubmissionView,
+  AdminPlanSeatCapacityView,
   AdminPlanView,
   AdminReferralTreeItem,
+  AdminRejectAllocationInput,
   AdminRejectPaymentInput,
   AdminSettingsUpdateInput,
   AdminSettingsView,
+  AdminUpdateSeatLimitInput,
   AdminUpsertPlanInput,
+  AllocationRecordView,
+  AllocationRequestView,
   CommissionPolicySnapshot,
   LeaderAdjustmentView,
   PlanStatus,
@@ -185,4 +191,43 @@ export function fetchAdminCommissions(filter = 'ALL') {
       totalHeldSurplusPaise: number;
     };
   }>(`/commissions${qs}`);
+}
+
+export function fetchAdminAllocations(status = 'ALL') {
+  const qs = status && status !== 'ALL' ? `?status=${encodeURIComponent(status)}` : '';
+  return adminRequest<{
+    seatCapacities: AdminPlanSeatCapacityView[];
+    requests: AllocationRequestView[];
+    records: AllocationRecordView[];
+  }>(`/allocations/overview${qs}`);
+}
+
+export function updateAdminPlanSeatLimit(planId: string, input: AdminUpdateSeatLimitInput) {
+  return adminRequest<{ planId: string; maxSeats: number; message: string }>(
+    `/allocations/plans/${encodeURIComponent(planId)}/seat-limit`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export function approveAdminAllocation(requestId: string, input: AdminApproveAllocationInput = {}) {
+  return adminRequest<{ status: string; record: AllocationRecordView; message: string }>(
+    `/allocations/requests/${encodeURIComponent(requestId)}/approve`,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export function rejectAdminAllocation(requestId: string, input: AdminRejectAllocationInput) {
+  return adminRequest<{ status: string; requestId: string; message: string }>(
+    `/allocations/requests/${encodeURIComponent(requestId)}/reject`,
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+  );
 }

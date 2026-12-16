@@ -1,11 +1,15 @@
 import type {
+  AllocationRecordView,
+  AllocationRequestView,
   LeaderAdjustmentView,
   MemberAdditionalPlanRequestInput,
+  MemberAllocationRequestInput,
   MemberBankDetailsInput,
   MemberBankDetailsView,
   MemberDashboardSummary,
   MemberEnrollmentCard,
   MemberEnrollmentDetail,
+  MemberEnrollmentEligibilityView,
   MemberPaymentHistoryItem,
   MemberPendingRequestCard,
   MemberProfileUpdateInput,
@@ -192,4 +196,22 @@ export async function submitMemberPaymentProof(params: {
 
 export function getMemberPaymentProofUrl(submissionId: string): string {
   return `${MEMBER_API}/payments/${encodeURIComponent(submissionId)}/proof`;
+}
+
+export function fetchMemberAllocations() {
+  return memberRequest<{
+    enrollments: MemberEnrollmentEligibilityView[];
+    requests: AllocationRequestView[];
+    records: AllocationRecordView[];
+  }>('/allocations');
+}
+
+export function submitMemberAllocationRequest(input: MemberAllocationRequestInput) {
+  return memberRequest<{ request: AllocationRequestView; message: string }>(
+    '/allocations/requests',
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    },
+  );
 }
