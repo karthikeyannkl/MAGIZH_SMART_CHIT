@@ -1,0 +1,54 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  /* MAGIZH SMART CHIT — Premium Emerald Fintech Tokens (UI/UX Pro Max) */
+  --color-emerald: #0f6b4f;
+  --color-emerald-dark: #0b553f;
+  --color-emerald-soft: #e7f3ee;
+
+  --color-forest: #103d32;
+  --color-forest-light: #175244;
+
+  --color-cta: #c65b2a;
+  --color-cta-dark: #a94b20;
+
+  --color-cream: #f7f4ea;
+  --color-surface: #ffffff;
+  --color-border: #e3dfd3;
+
+  --color-ink: #10241e;
+  --color-muted: #64748b;
+
+  --color-gold: #c9a45c;
+  --color-gold-soft: #fbf5e6;
+
+  /* Semantic Financial States */
+  --color-success: #15803d;
+  --color-success-soft: #dcfce7;
+  --color-warning: #b45309;
+  --color-warning-soft: #fef3c7;
+  --color-danger: #b91c1c;
+  --color-danger-soft: #fee2e2;
+}
+
+@layer base {
+  html,
+  body {
+    overflow-x: hidden;
+    background-color: var(--color-cream);
+    color: var(--color-ink);
+    font-family: 'Inter', 'DM Sans', system-ui, -apple-system, sans-serif;
+  }
+
+  *:focus-visible {
+    outline: 2px solid var(--color-emerald);
+    outline-offset: 2px;
+  }
+}
+
+.tabular-currency {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
+}
