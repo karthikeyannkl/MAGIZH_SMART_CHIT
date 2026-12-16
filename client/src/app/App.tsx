@@ -2,6 +2,7 @@ import { MotionConfig } from 'motion/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { PublicLayout } from '../components/layout/PublicLayout';
+import { MemberLayout } from '../components/layout/MemberLayout';
 import { HomePage } from '../features/public/HomePage';
 import { PlansPage } from '../features/public/PlansPage';
 import { PlanDetailPage } from '../features/public/PlanDetailPage';
@@ -13,7 +14,19 @@ import { ContactPage } from '../features/public/ContactPage';
 import { MemberLoginPage } from '../features/auth/MemberLoginPage';
 import { ForgotPasswordPage } from '../features/auth/ForgotPasswordPage';
 import { ResetPasswordPage } from '../features/auth/ResetPasswordPage';
-import { MemberPortalShell } from '../features/member/MemberPortalShell';
+import { MemberDashboardPage } from '../features/member/MemberDashboardPage';
+import { MemberPlansPage } from '../features/member/MemberPlansPage';
+import { MemberPlanDetailPage } from '../features/member/MemberPlanDetailPage';
+import { MemberBankDetailsPage } from '../features/member/MemberBankDetailsPage';
+import { MemberProfilePage } from '../features/member/MemberProfilePage';
+import { MemberSupportPage } from '../features/member/MemberSupportPage';
+import { MemberReferralsPage } from '../features/member/MemberReferralsPage';
+import {
+  MemberAllocationsPage,
+  MemberCommissionsPage,
+  MemberPaymentHistoryPage,
+  MemberPaymentsPage,
+} from '../features/member/MemberSectionPages';
 import { AdminLoginPage } from '../features/admin/AdminLoginPage';
 import { AdminActivationsPage } from '../features/admin/AdminActivationsPage';
 import { DesignSystemShowcase } from '../features/design-system/DesignSystemShowcase';
@@ -48,8 +61,20 @@ export function App() {
               <Route path="reset-password" element={<ResetPasswordPage />} />
             </Route>
 
-            {/* Separate Protected Member Portal */}
-            <Route path="member/*" element={<MemberPortalShell />} />
+            {/* Separate Protected Member Portal — Single Slide-Out Sidebar ONLY */}
+            <Route path="member" element={<MemberLayout />}>
+              <Route index element={<MemberDashboardPage />} />
+              <Route path="plans" element={<MemberPlansPage />} />
+              <Route path="plans/:enrollmentId" element={<MemberPlanDetailPage />} />
+              <Route path="payments" element={<MemberPaymentsPage />} />
+              <Route path="payment-history" element={<MemberPaymentHistoryPage />} />
+              <Route path="allocations" element={<MemberAllocationsPage />} />
+              <Route path="referrals" element={<MemberReferralsPage />} />
+              <Route path="commissions" element={<MemberCommissionsPage />} />
+              <Route path="bank-details" element={<MemberBankDetailsPage />} />
+              <Route path="profile" element={<MemberProfilePage />} />
+              <Route path="support" element={<MemberSupportPage />} />
+            </Route>
 
             {/* Separate Protected Admin Portal (not linked from Public or Member UI) */}
             <Route path="admin/login" element={<AdminLoginPage />} />

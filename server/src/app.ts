@@ -7,6 +7,7 @@ import { type AppEnv } from './config/env.js';
 import { ChitStore, type ChitStoreOptions } from './store/chitStore.js';
 import { createPublicRouter } from './modules/public/public.routes.js';
 import { createAuthRouter, createPublicActivationRouter } from './modules/auth/auth.routes.js';
+import { createMemberRouter } from './modules/member/member.routes.js';
 import { createAdminActivationsRouter } from './modules/admin/activations.routes.js';
 
 export interface CreateAppOptions {
@@ -62,7 +63,7 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): {
     res.status(200).json({
       status: 'ok',
       service: 'magizh-smart-chit-api',
-      phase: 'phase-3-auth-registration-approval',
+      phase: 'phase-4-member-portal',
       timezone: env.APP_TIMEZONE,
       timestamp: new Date().toISOString(),
     });
@@ -71,6 +72,7 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): {
   app.use(`${apiBase}/public`, createPublicRouter());
   app.use(`${apiBase}/public`, authRateLimiter, createPublicActivationRouter(store));
   app.use(`${apiBase}/auth`, authRateLimiter, createAuthRouter(store, env));
+  app.use(`${apiBase}/member`, createMemberRouter(store, env));
   app.use(`${apiBase}/admin`, createAdminActivationsRouter(store, env));
 
   app.use((_req: Request, res: Response) => {

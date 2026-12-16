@@ -1,0 +1,116 @@
+import type {
+  MemberAdditionalPlanRequestInput,
+  MemberBankDetailsInput,
+  MemberBankDetailsView,
+  MemberDashboardSummary,
+  MemberEnrollmentCard,
+  MemberEnrollmentDetail,
+  MemberPaymentHistoryItem,
+  MemberPendingRequestCard,
+  MemberProfileUpdateInput,
+  MemberReferralDashboardView,
+  MemberSupportTicketInput,
+  MemberSupportTicketView,
+  PublicPlanSummary,
+} from '@magizh/shared';
+import { ApiError } from './publicApi';
+
+const MEMBER_API = '/chit/api/v1/member';
+
+async function memberRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const res = await fetch(`${MEMBER_API}${path}`, {
+    credentials: 'include',
+    ...init,
+    headers: {
+      Accept: 'application/json',
+      ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+      ...init.headers,
+    },
+  });
+
+  const body = (await res.json().catch(() => ({}))) as {
+    error?: string;
+    message?: string;
+    fieldErrors?: Record<string, string[] | undefined>;
+  };
+
+  if (!res.ok) {
+    throw new ApiError(
+      body.message ?? 'Request failed.',
+      res.status,
+      body.error,
+      body.fieldErrors,
+    );
+  }
+  return body as T;
+}
+
+export function fetchMemberDashboard() {
+  return memberRequest<{ dashboard: MemberDashboardSummary }>('/dashboard');
+}
+
+export function fetchMemberPlans() {
+  return memberRequest<{
+    enrollments: MemberEnrollmentCard[];
+    pendingRequests: MemberPendingRequestCard[];
+    availablePlans: PublicPlanSummary[];
+  }>('/plans');
+}
+
+export function fetchMemberEnrollmentDetail(enrollmentId: string) {
+  return memberRequest<{ enrollment: MemberEnrollmentDetail }>(
+    `/plans/${encodeURIComponent(enrollmentId)}`,
+  );
+}
+
+export function requestAdditionalMemberPlan(input: MemberAdditionalPlanRequestInput) {
+  return memberRequest<{
+    requestId: string;
+    status: string;
+    planName: string;
+    message: string;
+  }>('/plans/request-activation', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export function fetchMemberPaymentHistory() {
+  return memberRequest<{ payments: MemberPaymentHistoryItem[] }>('/payment-history');
+}
+
+export function fetchMemberReferrals() {
+  return memberRequest<{ referrals: MemberReferralDashboardView }>('/referrals/dashboard');
+}
+
+export function fetchMemberBankDetails() {
+  return memberRequest<{ bankDetails: MemberBankDetailsView }>('/bank-details');
+}
+
+export function saveMemberBankDetails(input: MemberBankDetailsInput) {
+  return memberRequest<{ bankDetails: MemberBankDetailsView; message: string }>('/bank-details', {
+    method: 'PUT',
+    body: JSON.stringify(input),
+  });
+}
+
+export function updateMemberProfile(input: MemberProfileUpdateInput) {
+  return memberRequest<{
+    profile: { memberCode: string; fullName: string; townCity: string };
+    message: string;
+  }>('/profile', {
+    method: 'PATCH',
+    body: JSON.stringify(input),
+  });
+}
+
+export function fetchMemberSupportTickets() {
+  return memberRequest<{ tickets: MemberSupportTicketView[] }>('/support-tickets');
+}
+
+export function createMemberSupportTicket(input: MemberSupportTicketInput) {
+  return memberRequest<{ ticket: MemberSupportTicketView; message: string }>('/support-tickets', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}

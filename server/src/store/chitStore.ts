@@ -128,9 +128,53 @@ export interface StoredNotification {
   createdAt: string;
 }
 
+export interface StoredSupportTicket {
+  id: string;
+  ticketCode: string;
+  memberId: string;
+  category: string;
+  subject: string;
+  message: string;
+  status: 'OPEN' | 'RESOLVED';
+  createdAt: string;
+}
+
+export interface StoredPaymentSubmission {
+  id: string;
+  enrollmentId: string;
+  memberId: string;
+  planName: string;
+  installmentMonth: number;
+  submittedAmountPaise: number;
+  utrNumber: string;
+  proofStorageKey: string;
+  proofMimeType: string;
+  submittedAt: string;
+  status: ApprovalStatus;
+  approvedAmountPaise: number | null;
+  adminRemarks: string | null;
+  reviewedByAdminId: string | null;
+  reviewedAt: string | null;
+  idempotencyKey: string;
+}
+
+export interface StoredPaymentLedger {
+  id: string;
+  paymentSubmissionId: string;
+  enrollmentId: string;
+  memberId: string;
+  planId: string;
+  installmentMonth: number;
+  amountPaise: number;
+  idempotencyKey: string;
+  approvedByAdminId: string;
+  approvedAt: string;
+}
+
 export interface ChitStoreData {
   nextMemberSequence: number;
   nextEnrollmentSequence: number;
+  nextTicketSequence: number;
   users: StoredUser[];
   memberProfiles: StoredMemberProfile[];
   adminUsers: StoredAdminUser[];
@@ -139,6 +183,9 @@ export interface ChitStoreData {
   activationRequests: StoredActivationRequest[];
   enrollments: StoredEnrollment[];
   referralRelationships: StoredReferralRelationship[];
+  paymentSubmissions: StoredPaymentSubmission[];
+  paymentLedger: StoredPaymentLedger[];
+  supportTickets: StoredSupportTicket[];
   auditLogs: StoredAuditLog[];
   notifications: StoredNotification[];
 }
@@ -155,6 +202,7 @@ function createEmptyData(): ChitStoreData {
   return {
     nextMemberSequence: 1,
     nextEnrollmentSequence: 1,
+    nextTicketSequence: 1,
     users: [],
     memberProfiles: [],
     adminUsers: [],
@@ -163,6 +211,9 @@ function createEmptyData(): ChitStoreData {
     activationRequests: [],
     enrollments: [],
     referralRelationships: [],
+    paymentSubmissions: [],
+    paymentLedger: [],
+    supportTickets: [],
     auditLogs: [],
     notifications: [],
   };
@@ -272,6 +323,11 @@ export class ChitStore {
   public allocateNextEnrollmentCode(planCode: string): string {
     const seq = this.data.nextEnrollmentSequence++;
     return `${planCode}-E${String(seq).padStart(5, '0')}`;
+  }
+
+  public allocateNextTicketCode(): string {
+    const seq = this.data.nextTicketSequence++;
+    return `SUP-${String(seq).padStart(5, '0')}`;
   }
 
   public recordAuditLog(entry: Omit<StoredAuditLog, 'id' | 'createdAt'>): StoredAuditLog {
