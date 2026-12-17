@@ -1,4 +1,7 @@
 import {
+  computeFlatPlanReferralCommission,
+  computeLeaderInstallmentBreakdown,
+  computeMemberEffectiveInstallmentPaise,
   computeScheduleTotals,
   formatINRFromPaise,
   rupeesToPaise,
@@ -18,8 +21,10 @@ import {
   type MemberPaymentHistoryItem,
   type MemberReferralDashboardView,
   type MemberSupportTicketView,
+  type PublicMonthlyScheduleRow,
   type PublicPlanDetail,
   type PublicPlanSummary,
+  type ReferralCommissionLedgerView,
 } from '@magizh/shared';
 import {
   buildSampleReceiptSvg,
@@ -156,12 +161,251 @@ function buildMemberSessionView(state: PreviewDemoState): AuthenticatedMemberVie
   };
 }
 
+/**
+ * Resolves the effective member-facing monthly schedule for ONE specific enrollment.
+ * When plan.additionalBiddingEnabled is ON and this specific enrollment has an Admin-approved
+ * SeatAllocationRecord for month M, months > M automatically reflect (regular + additional)
+ * as a SINGLE combined total (never shown separately on Member UI).
+ * Other enrollments in the same plan without prize allocation remain completely unchanged.
+ */
+export function getEffectiveMemberSchedule(
+  state: PreviewDemoState,
+  enrollmentId: string,
+): PublicMonthlyScheduleRow[] {
+  const e = state.enrollments.find((x) => x.id === enrollmentId);
+  if (!e) return [];
+  const plan = state.plans.find((p) => p.id === e.planId);
+  if (!plan) return [];
+  const ver = plan.versions.find((v) => v.versionNumber === e.planVersionNumber) ?? plan.activeVersion;
+  const allocRecord = state.allocationRecords.find((r) => r.enrollmentId === enrollmentId);
+  const allocatedMonth = allocRecord ? allocRecord.allocatedMonth : null;
+
+  return ver.monthlySchedules.map((row) => ({
+    ...row,
+    installmentPaise: computeMemberEffectiveInstallmentPaise({
+      regularInstallmentPaise: row.installmentPaise,
+      monthNumber: row.monthNumber,
+      additionalBiddingEnabled: Boolean(plan.additionalBiddingEnabled),
+      additionalBiddingAmountPaise: plan.additionalBiddingAmountPaise ?? 0,
+      memberAllocatedMonth: allocatedMonth,
+    }),
+  }));
+}
+
+function getIstDayAndLabel(isoTimestamp: string): { dayOfMonth: number; label: string } {
+  const date = new Date(isoTimestamp);
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(date);
+  const y = parts.find((p) => p.type === 'year')?.value ?? '2026';
+  const m = parts.find((p) => p.type === 'month')?.value ?? '01';
+  const d = parts.find((p) => p.type === 'day')?.value ?? '01';
+  return { dayOfMonth: Number(d), label: `${y}-${m}-${d} (IST)` };
+}
+
+/**
+ * Atomic, Idempotent Preview Payment Approval + Per-Plan Flat 2% Referral Commission Engine:
+ * - Never generates duplicate commission for the same payment.
+ * - Never alters historical payment or commission ledger records.
+ * - Plan Referral OFF -> zero commission.
+ * - Plan Referral ON -> flat 2% (no Level 1/2/3 split) on actual Admin-approved amount when
+ *   approved on or before the plan's Admin-configured cut-off day; 0% after cut-off.
+ */
+export function approvePreviewPaymentInState(
+  state: PreviewDemoState,
+  submissionId: string,
+  options: {
+    approvedAmountRupees?: number;
+    adminRemarks?: string;
+    approvalIso?: string;
+  } = {},
+): {
+  ok: boolean;
+  statusCode: number;
+  idempotentReplay: boolean;
+  commissionRecord: ReferralCommissionLedgerView | null;
+  message: string;
+} {
+  const sub = state.payments.find((p) => p.id === submissionId);
+  if (!sub) {
+    return {
+      ok: false,
+      statusCode: 404,
+      idempotentReplay: false,
+      commissionRecord: null,
+      message: 'Submission not found.',
+    };
+  }
+  if (sub.status === 'REJECTED') {
+    return {
+      ok: false,
+      statusCode: 409,
+      idempotentReplay: false,
+      commissionRecord: null,
+      message: 'Rejected payments cannot be approved or generate commission.',
+    };
+  }
+
+  // Strict idempotency guard: never duplicate ledger or commission for same payment
+  if (sub.status === 'APPROVED' && sub.ledgerId) {
+    const existingComm =
+      state.commissions.find(
+        (c) => c.paymentSubmissionId === sub.id || c.paymentLedgerId === sub.ledgerId,
+      ) ?? null;
+    return {
+      ok: true,
+      statusCode: 200,
+      idempotentReplay: true,
+      commissionRecord: existingComm,
+      message: `Payment ${sub.utrNumber} was already approved (idempotent replay, zero duplicates).`,
+    };
+  }
+
+  const now = options.approvalIso ?? new Date().toISOString();
+  const approvedAmountPaise =
+    options.approvedAmountRupees !== undefined
+      ? rupeesToPaise(Number(options.approvedAmountRupees))
+      : sub.submittedAmountPaise;
+  const ledgerId = `demo_led_${Date.now()}_${sub.id.slice(-4)}`;
+
+  sub.status = 'APPROVED';
+  sub.approvedAmountPaise = approvedAmountPaise;
+  sub.adminRemarks = options.adminRemarks ? String(options.adminRemarks) : 'Verified in demo preview.';
+  sub.reviewedAt = now;
+  sub.ledgerId = ledgerId;
+
+  let createdCommission: ReferralCommissionLedgerView | null = null;
+  const plan = state.plans.find((p) => p.id === sub.planId);
+  const rel = state.referrals.find((r) => r.referredMemberId === sub.memberId);
+
+  if (
+    plan &&
+    plan.referralCommissionEnabled &&
+    rel &&
+    rel.referrerMemberId !== sub.memberId &&
+    !state.commissions.some(
+      (c) => c.paymentSubmissionId === sub.id || c.paymentLedgerId === ledgerId,
+    )
+  ) {
+    const ist = getIstDayAndLabel(now);
+    const cutoffDay = plan.referralCutoffDay ?? 15;
+    const rateBps = plan.referralCommissionRateBps ?? 200;
+    const calc = computeFlatPlanReferralCommission({
+      referralCommissionEnabled: true,
+      approvedPaymentPaise: approvedAmountPaise,
+      cutoffDay,
+      approvalDayOfMonthIst: ist.dayOfMonth,
+      rateBps,
+    });
+
+    const payingMember = state.members.find((m) => m.userId === sub.memberId);
+    const referringMember = state.members.find((m) => m.userId === rel.referrerMemberId);
+    const enrollment = state.enrollments.find((e) => e.id === sub.enrollmentId);
+    const enrollmentCode = enrollment?.enrollmentCode ?? sub.enrollmentId;
+
+    const priorCount = state.commissions.filter(
+      (c) => c.enrollmentCode === enrollmentCode && c.cutoffEligible,
+    ).length;
+
+    let adjustmentStatus: ReferralCommissionLedgerView['adjustmentStatus'] = 'PENDING';
+    if (calc.commissionPaise > 0 && referringMember) {
+      const leaderEnr =
+        state.enrollments.find(
+          (e) => e.memberId === referringMember.userId && e.planId === sub.planId && e.status === 'ACTIVE',
+        ) ??
+        state.enrollments.find((e) => e.memberId === referringMember.userId && e.status === 'ACTIVE');
+
+      if (leaderEnr) {
+        const leaderCard = buildMemberEnrollmentCard(state, leaderEnr.id);
+        if (leaderCard) {
+          const targetMonth = leaderCard.currentMonth;
+          let adj = state.leaderAdjustments.find(
+            (a) => a.leaderEnrollmentId === leaderEnr.id && a.targetMonth === targetMonth,
+          );
+          const nextTotalComm =
+            (adj ? adj.commissionDeductionPaise + adj.surplusHeldPaise : 0) + calc.commissionPaise;
+          const breakdown = computeLeaderInstallmentBreakdown(
+            leaderCard.currentMonthInstallmentPaise,
+            nextTotalComm,
+          );
+          if (!adj) {
+            adj = {
+              leaderMemberId: referringMember.userId,
+              leaderEnrollmentId: leaderEnr.id,
+              leaderEnrollmentCode: leaderEnr.enrollmentCode,
+              leaderPlanName: leaderEnr.planName,
+              targetMonth,
+              originalInstallmentPaise: breakdown.originalInstallmentPaise,
+              commissionDeductionPaise: breakdown.commissionDeductionPaise,
+              netAmountDuePaise: breakdown.netAmountDuePaise,
+              surplusHeldPaise: breakdown.surplusPaise,
+              updatedAt: now,
+            };
+            state.leaderAdjustments.push(adj);
+          } else {
+            adj.originalInstallmentPaise = breakdown.originalInstallmentPaise;
+            adj.commissionDeductionPaise = breakdown.commissionDeductionPaise;
+            adj.netAmountDuePaise = breakdown.netAmountDuePaise;
+            adj.surplusHeldPaise = breakdown.surplusPaise;
+            adj.updatedAt = now;
+          }
+          adjustmentStatus = breakdown.requiresSurplusPolicyReview
+            ? 'ON_HOLD_PENDING_POLICY'
+            : 'APPLIED_TO_SAME_MONTH_INSTALLMENT';
+        }
+      }
+    }
+
+    createdCommission = {
+      id: `demo_com_${Date.now()}`,
+      paymentLedgerId: ledgerId,
+      paymentSubmissionId: sub.id,
+      payingMemberId: sub.memberId,
+      payingMemberCode: payingMember?.memberCode ?? sub.memberId,
+      payingMemberName: payingMember?.fullName ?? 'Member',
+      referringMemberId: rel.referrerMemberId,
+      referringMemberCode: referringMember?.memberCode ?? rel.referrerMemberId,
+      referringMemberName: referringMember?.fullName ?? 'Leader',
+      planId: sub.planId,
+      planName: sub.planName,
+      enrollmentCode,
+      paymentMonth: sub.installmentMonth,
+      eligiblePaymentSeqNo: calc.eligible ? priorCount + 1 : 0,
+      approvedPaymentPaise: approvedAmountPaise,
+      commissionRateBps: calc.rateBps,
+      commissionPaise: calc.commissionPaise,
+      cutoffEligible: calc.eligible,
+      cutoffEvaluatedDateIst: ist.label,
+      adjustmentStatus,
+      approvalStatus: 'APPROVED',
+      calculatedAt: now,
+    };
+    state.commissions.unshift(createdCommission);
+  }
+
+  addDemoAudit(state, 'PAYMENT_APPROVED', 'PaymentSubmission', sub.id, `Approved UTR ${sub.utrNumber}`, {
+    approvedAmountPaise,
+    ledgerId,
+    commissionPaise: createdCommission?.commissionPaise ?? 0,
+    cutoffEligible: createdCommission?.cutoffEligible ?? false,
+  });
+
+  return {
+    ok: true,
+    statusCode: 200,
+    idempotentReplay: false,
+    commissionRecord: createdCommission,
+    message: `Demo payment ${sub.utrNumber} approved in preview session.`,
+  };
+}
+
 function buildMemberEnrollmentCard(state: PreviewDemoState, enrollmentId: string): MemberEnrollmentCard | null {
   const e = state.enrollments.find((x) => x.id === enrollmentId);
   if (!e) return null;
-  const plan = state.plans.find((p) => p.id === e.planId);
-  const ver = plan?.versions.find((v) => v.versionNumber === e.planVersionNumber) ?? plan?.activeVersion;
-  const schedules = ver?.monthlySchedules ?? [];
+  const schedules = getEffectiveMemberSchedule(state, enrollmentId);
   const enrPayments = state.payments.filter((p) => p.enrollmentId === e.id);
   const approvedPaid = enrPayments
     .filter((p) => p.status === 'APPROVED')
@@ -173,7 +417,7 @@ function buildMemberEnrollmentCard(state: PreviewDemoState, enrollmentId: string
     enrPayments.filter((p) => p.status === 'APPROVED').map((p) => p.installmentMonth),
   );
   const nextRow = schedules.find((r) => !paidMonths.has(r.monthNumber)) ?? schedules[schedules.length - 1];
-  const totalScheduled = ver?.totalContributionPaise ?? 0;
+  const totalScheduled = schedules.filter((r) => r.isActive).reduce((sum, r) => sum + r.installmentPaise, 0);
 
   return {
     id: e.id,
@@ -488,8 +732,7 @@ async function handlePreviewApiRequest(
       const enrollmentId = decodeURIComponent(path.replace('/member/plans/', ''));
       const card = buildMemberEnrollmentCard(state, enrollmentId);
       if (!card) return jsonResponse({ error: 'ENROLLMENT_NOT_FOUND', message: 'Enrollment not found.' }, 404);
-      const plan = state.plans.find((p) => p.id === card.planId)!;
-      const ver = plan.versions.find((v) => v.versionNumber === card.planVersionNumber) ?? plan.activeVersion;
+      const effectiveSchedules = getEffectiveMemberSchedule(state, enrollmentId);
       const adj = state.leaderAdjustments.find(
         (a) => a.leaderEnrollmentId === enrollmentId && a.targetMonth === card.currentMonth,
       );
@@ -509,7 +752,7 @@ async function handlePreviewApiRequest(
         }));
       const detail: MemberEnrollmentDetail = {
         ...card,
-        monthlySchedules: ver.monthlySchedules,
+        monthlySchedules: effectiveSchedules,
         paymentHistory: history,
         currentMonthBreakdown: {
           monthNumber: card.currentMonth,
@@ -926,6 +1169,13 @@ async function handlePreviewApiRequest(
         prizeEligibility: input.prizeEligibility ?? [],
         cancellationAndDefaultRules: input.cancellationAndDefaultRules ?? [],
         termsAndConditions: input.termsAndConditions ?? ['Demo plan terms'],
+        additionalBiddingEnabled: Boolean(input.additionalBiddingEnabled),
+        additionalBiddingAmountPaise: input.additionalBiddingEnabled
+          ? rupeesToPaise(Number(input.additionalBiddingAmountRupees ?? 0))
+          : 0,
+        referralCommissionEnabled: Boolean(input.referralCommissionEnabled),
+        referralCommissionRateBps: Math.round(Number(input.referralCommissionRatePercent ?? 2) * 100),
+        referralCutoffDay: Number(input.referralCutoffDay ?? 15),
         isIllustrativeDevCatalog: true,
         createdAt: now,
         updatedAt: now,
@@ -983,6 +1233,15 @@ async function handlePreviewApiRequest(
       plan.maxSeats = Number(input.maxSeats ?? plan.maxSeats);
       plan.upiId = String(input.upiId ?? plan.upiId);
       plan.status = input.status ?? plan.status;
+      plan.additionalBiddingEnabled = Boolean(input.additionalBiddingEnabled);
+      plan.additionalBiddingAmountPaise = input.additionalBiddingEnabled
+        ? rupeesToPaise(Number(input.additionalBiddingAmountRupees ?? 0))
+        : 0;
+      plan.referralCommissionEnabled = Boolean(input.referralCommissionEnabled);
+      plan.referralCommissionRateBps = Math.round(
+        Number(input.referralCommissionRatePercent ?? 2) * 100,
+      );
+      plan.referralCutoffDay = Number(input.referralCutoffDay ?? 15);
       plan.updatedAt = now;
       if (plan.enrolledCount > 0) {
         plan.activeVersionNumber = nextVersionNum;
@@ -1213,23 +1472,21 @@ async function handlePreviewApiRequest(
 
     if (path.match(/^\/admin\/payments\/[^/]+\/approve$/) && method === 'POST') {
       const id = decodeURIComponent(path.split('/')[3]);
-      const sub = state.payments.find((p) => p.id === id);
-      if (!sub) return jsonResponse({ error: 'NOT_FOUND', message: 'Submission not found.' }, 404);
       const body = await parseJsonBody(init);
-      sub.status = 'APPROVED';
-      sub.approvedAmountPaise =
-        body.approvedAmountRupees !== undefined
-          ? rupeesToPaise(Number(body.approvedAmountRupees))
-          : sub.submittedAmountPaise;
-      sub.adminRemarks = body.adminRemarks ? String(body.adminRemarks) : 'Verified in demo preview.';
-      sub.reviewedAt = now;
-      sub.ledgerId = sub.ledgerId ?? `demo_led_${Date.now()}`;
-      addDemoAudit(state, 'PAYMENT_APPROVED', 'PaymentSubmission', sub.id, `Approved UTR ${sub.utrNumber}`);
+      const outcome = approvePreviewPaymentInState(state, id, {
+        approvedAmountRupees:
+          body.approvedAmountRupees !== undefined ? Number(body.approvedAmountRupees) : undefined,
+        adminRemarks: body.adminRemarks ? String(body.adminRemarks) : undefined,
+      });
+      if (!outcome.ok) {
+        return jsonResponse({ error: 'PAYMENT_APPROVAL_ERROR', message: outcome.message }, outcome.statusCode);
+      }
       savePreviewDemoState(state);
       return jsonResponse({
         status: 'APPROVED',
-        idempotentReplay: false,
-        message: `Demo payment ${sub.utrNumber} approved in preview session.`,
+        idempotentReplay: outcome.idempotentReplay,
+        commissionRecord: outcome.commissionRecord,
+        message: outcome.message,
       });
     }
 

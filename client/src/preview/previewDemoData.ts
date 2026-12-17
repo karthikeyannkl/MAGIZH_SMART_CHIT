@@ -22,7 +22,7 @@ import {
  * Zero real member records, zero passwords, zero backend calls, zero production impact.
  */
 
-export const PREVIEW_STATE_STORAGE_KEY = 'magizh_preview_demo_state_v1';
+export const PREVIEW_STATE_STORAGE_KEY = 'magizh_preview_demo_state_v2';
 export const PREVIEW_ADMIN_SESSION_KEY = 'magizh_preview_demo_admin_session';
 export const PREVIEW_MEMBER_SESSION_KEY = 'magizh_preview_demo_member_session';
 
@@ -212,9 +212,14 @@ export function createInitialPreviewDemoState(): PreviewDemoState {
       upiId: 'magizhchit-demo@upi',
       status: 'PUBLISHED',
       activeVersionNumber: 1,
-      enrolledCount: 1,
+      enrolledCount: 2,
       applicableFees: 'Zero hidden fees. Standard administration terms apply as published.',
       paymentDeadlines: 'Monthly installments due on or before the 15th (IST).',
+      additionalBiddingEnabled: true,
+      additionalBiddingAmountPaise: rupeesToPaise(1000),
+      referralCommissionEnabled: true,
+      referralCommissionRateBps: 200,
+      referralCutoffDay: 15,
       importantConditions: [
         'PREVIEW / DEMO DATA — illustrative values for visual & workflow inspection only.',
         'All monthly UPI payments require manual screenshot & UTR upload for Admin verification.',
@@ -258,6 +263,11 @@ export function createInitialPreviewDemoState(): PreviewDemoState {
       enrolledCount: 2,
       applicableFees: 'No hidden charges.',
       paymentDeadlines: '15th of every month (IST) cut-off for referral eligibility.',
+      additionalBiddingEnabled: false,
+      additionalBiddingAmountPaise: 0,
+      referralCommissionEnabled: true,
+      referralCommissionRateBps: 200,
+      referralCutoffDay: 15,
       importantConditions: [
         'PREVIEW / DEMO DATA — illustrative values only.',
         'Original Installment, Commission Deduction, and Net Amount Due are always displayed separately.',
@@ -294,6 +304,11 @@ export function createInitialPreviewDemoState(): PreviewDemoState {
       enrolledCount: 0,
       applicableFees: 'Standard published schedule terms.',
       paymentDeadlines: '15th of each month (IST).',
+      additionalBiddingEnabled: false,
+      additionalBiddingAmountPaise: 0,
+      referralCommissionEnabled: false,
+      referralCommissionRateBps: 200,
+      referralCutoffDay: 15,
       importantConditions: ['Draft plan — not publicly visible until published by Admin.'],
       allocationAndSelectionRules: ['Published seat allocation schedule applies after launch.'],
       prizeEligibility: ['Active enrolled members.'],
@@ -401,6 +416,19 @@ export function createInitialPreviewDemoState(): PreviewDemoState {
       status: 'ACTIVE',
       activatedAt: '2026-11-09T09:00:00.000Z',
     },
+    {
+      id: 'demo_enr_4',
+      memberId: 'demo_usr_2',
+      planId: 'demo_plan_pongal',
+      planSlug: 'pongal-savings-chit-10m',
+      planCode: 'PONGAL-10M',
+      planName: 'Pongal Smart Savings Chit (10 Months)',
+      planVersionNumber: 1,
+      durationMonths: 10,
+      enrollmentCode: 'PONGAL-10M-E00004',
+      status: 'ACTIVE',
+      activatedAt: '2026-11-12T09:00:00.000Z',
+    },
   ];
 
   const activationRequests: DemoActivationRequest[] = [
@@ -464,6 +492,23 @@ export function createInitialPreviewDemoState(): PreviewDemoState {
       ledgerId: 'demo_led_1',
     },
     {
+      id: 'demo_pay_1b',
+      enrollmentId: 'demo_enr_1',
+      memberId: 'demo_usr_1',
+      planId: 'demo_plan_pongal',
+      planName: 'Pongal Smart Savings Chit (10 Months)',
+      installmentMonth: 2,
+      submittedAmountPaise: rupeesToPaise(5000),
+      utrNumber: 'DEMO434012345612',
+      proofMimeType: 'image/svg+xml',
+      submittedAt: '2026-12-10T07:30:00.000Z',
+      status: 'APPROVED',
+      approvedAmountPaise: rupeesToPaise(5000),
+      adminRemarks: 'Month 2 installment verified (prize month — regular ₹5,000).',
+      reviewedAt: '2026-12-10T09:00:00.000Z',
+      ledgerId: 'demo_led_1b',
+    },
+    {
       id: 'demo_pay_2',
       enrollmentId: 'demo_enr_3',
       memberId: 'demo_usr_2',
@@ -476,17 +521,17 @@ export function createInitialPreviewDemoState(): PreviewDemoState {
       submittedAt: '2026-12-12T06:45:00.000Z',
       status: 'APPROVED',
       approvedAmountPaise: rupeesToPaise(6600),
-      adminRemarks: 'Verified within 15th IST cut-off (2% referral commission triggered).',
+      adminRemarks: 'Verified within 15th IST cut-off (flat 2% referral commission triggered).',
       reviewedAt: '2026-12-12T09:15:00.000Z',
       ledgerId: 'demo_led_2',
     },
     {
       id: 'demo_pay_3',
-      enrollmentId: 'demo_enr_1',
-      memberId: 'demo_usr_1',
+      enrollmentId: 'demo_enr_4',
+      memberId: 'demo_usr_2',
       planId: 'demo_plan_pongal',
       planName: 'Pongal Smart Savings Chit (10 Months)',
-      installmentMonth: 2,
+      installmentMonth: 1,
       submittedAmountPaise: rupeesToPaise(5000),
       utrNumber: 'DEMO434511223303',
       proofMimeType: 'image/svg+xml',

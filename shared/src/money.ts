@@ -128,3 +128,99 @@ export function computeLeaderInstallmentBreakdown(
     surplusPaise: 0,
   };
 }
+
+/**
+ * Per-Plan Additional Bidding Amount installment resolver:
+ * - When OFF: always returns the regular monthly installment (even after prize receipt).
+ * - When ON: adds `additionalBiddingAmountPaise` ONLY for the specific prize-receiving member
+ *   starting strictly from the NEXT month (`monthNumber > memberAllocatedMonth`).
+ * - Other members in the same plan (`memberAllocatedMonth === null`) keep regular installment.
+ * - Member UI displays ONLY the single combined total returned here (never separated).
+ */
+export function computeMemberEffectiveInstallmentPaise(params: {
+  regularInstallmentPaise: number;
+  monthNumber: number;
+  additionalBiddingEnabled: boolean;
+  additionalBiddingAmountPaise: number;
+  memberAllocatedMonth: number | null;
+}): number {
+  const {
+    regularInstallmentPaise,
+    monthNumber,
+    additionalBiddingEnabled,
+    additionalBiddingAmountPaise,
+    memberAllocatedMonth,
+  } = params;
+
+  if (!Number.isSafeInteger(regularInstallmentPaise) || regularInstallmentPaise < 0) {
+    throw new RangeError('regularInstallmentPaise must be a non-negative safe integer.');
+  }
+  if (!Number.isSafeInteger(additionalBiddingAmountPaise) || additionalBiddingAmountPaise < 0) {
+    throw new RangeError('additionalBiddingAmountPaise must be a non-negative safe integer.');
+  }
+
+  if (
+    !additionalBiddingEnabled ||
+    additionalBiddingAmountPaise === 0 ||
+    memberAllocatedMonth === null ||
+    monthNumber <= memberAllocatedMonth
+  ) {
+    return regularInstallmentPaise;
+  }
+
+  return regularInstallmentPaise + additionalBiddingAmountPaise;
+}
+
+export interface FlatPlanCommissionResult {
+  eligible: boolean;
+  rateBps: number;
+  commissionPaise: number;
+}
+
+/**
+ * Per-Plan Flat 2% Referral Commission calculator (no Level 1/2/3 split):
+ * - When plan referral is OFF -> 0%.
+ * - When approved past Admin's configured plan cut-off day -> 0%.
+ * - When approved on or before cut-off day -> flat rate (default 200 bps = 2%)
+ *   calculated strictly on the actual Admin-approved payment amount.
+ *   Examples: ₹5,000 -> ₹100, ₹6,000 -> ₹120, ₹3,000 -> ₹60.
+ */
+export function computeFlatPlanReferralCommission(params: {
+  referralCommissionEnabled: boolean;
+  approvedPaymentPaise: number;
+  cutoffDay: number;
+  approvalDayOfMonthIst: number;
+  rateBps?: number;
+}): FlatPlanCommissionResult {
+  const {
+    referralCommissionEnabled,
+    approvedPaymentPaise,
+    cutoffDay,
+    approvalDayOfMonthIst,
+    rateBps = 200,
+  } = params;
+
+  if (!referralCommissionEnabled) {
+    return { eligible: false, rateBps: 0, commissionPaise: 0 };
+  }
+  if (
+    !Number.isInteger(cutoffDay) ||
+    cutoffDay < 1 ||
+    cutoffDay > 31 ||
+    !Number.isInteger(approvalDayOfMonthIst) ||
+    approvalDayOfMonthIst < 1 ||
+    approvalDayOfMonthIst > 31
+  ) {
+    throw new RangeError('cutoffDay and approvalDayOfMonthIst must be integers between 1 and 31.');
+  }
+
+  if (approvalDayOfMonthIst > cutoffDay) {
+    return { eligible: false, rateBps: 0, commissionPaise: 0 };
+  }
+
+  return {
+    eligible: true,
+    rateBps,
+    commissionPaise: calculateCommissionPaise(approvedPaymentPaise, rateBps),
+  };
+}
