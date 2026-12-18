@@ -3,7 +3,7 @@ import { loadEnv } from './config/env.js';
 import { disconnectPrisma } from './db/prisma.js';
 
 const env = loadEnv();
-const { app, prisma } = createApp(env);
+const { app, prisma, flushPersistence } = createApp(env);
 
 const server = app.listen(env.PORT, () => {
   console.log(
@@ -11,13 +11,20 @@ const server = app.listen(env.PORT, () => {
   );
 });
 
+let shuttingDown = false;
 async function shutdown(signal: string) {
-  console.log(`[MAGIZH SMART CHIT API] Received ${signal}, shutting down cleanly...`);
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`[MAGIZH SMART CHIT API] Received ${signal}, draining requests and closing DB pool...`);
   server.close(async () => {
-    if (prisma) {
-      await disconnectPrisma(prisma);
+    try {
+      await flushPersistence();
+      if (prisma) {
+        await disconnectPrisma(prisma);
+      }
+    } finally {
+      process.exit(0);
     }
-    process.exit(0);
   });
 }
 

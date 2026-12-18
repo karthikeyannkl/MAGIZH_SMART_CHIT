@@ -72,6 +72,7 @@ export interface MemberDashboardSummary {
     commissionDeductionPaise: number;
     netAmountDuePaise: number;
   } | null;
+  carriedForwardCommissionBalancePaise?: number;
   totalOutstandingPaise: number;
 }
 
@@ -149,6 +150,7 @@ export interface MemberReferralDashboardView {
   commissionPendingPaise: number;
   commissionApprovedPaise: number;
   commissionAdjustedOrPaidPaise: number;
+  carriedForwardBalancePaise?: number;
   directReferrals: Array<{
     memberCode: string;
     fullName: string;

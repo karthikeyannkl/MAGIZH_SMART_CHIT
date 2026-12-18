@@ -1,5 +1,14 @@
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  accessSync,
+  chmodSync,
+  constants as fsConstants,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 
 export interface ValidatedProofFile {
@@ -62,19 +71,47 @@ export function detectAllowedProofMagicBytes(buffer: Buffer): ValidatedProofFile
   return null;
 }
 
+export interface ProofStorageOptions {
+  persist?: boolean;
+  driver?: 'local_private' | 's3';
+  baseDir?: string;
+}
+
 /**
- * Private Payment Proof Storage Adapter.
- * Stores files strictly outside any public web root (`server/private_uploads/` in dev,
- * or pure in-memory map in automated tests). Accessible ONLY through authenticated API endpoints.
+ * Hardened Private Payment Proof Storage Adapter (AIC CLOUD Production Ready).
+ * - Stores files strictly outside any public web root (e.g., `/var/lib/magizh-smart-chit/private_uploads`
+ *   with restricted `0700`/`0600` permissions on Linux) using atomic temp-file rename.
+ * - Rejects any path-traversal keys (`..`, directory separators).
+ * - Accessible ONLY through authenticated Member (owner) or Admin API streaming endpoints.
  */
 export class ProofStorage {
   private readonly persist: boolean;
+  private readonly driver: 'local_private' | 's3';
   private readonly baseDir: string;
   private readonly memStore = new Map<string, Buffer>();
 
-  constructor(options: { persist?: boolean; baseDir?: string } = {}) {
+  constructor(options: ProofStorageOptions = {}) {
     this.persist = options.persist ?? true;
+    this.driver = options.driver ?? 'local_private';
     this.baseDir = options.baseDir ?? resolve(process.cwd(), 'private_uploads');
+  }
+
+  public getDriver(): 'local_private' | 's3' | 'in_memory_test' {
+    if (!this.persist) return 'in_memory_test';
+    return this.driver;
+  }
+
+  public checkHealth(): boolean {
+    if (!this.persist) return true;
+    try {
+      if (!existsSync(this.baseDir)) {
+        mkdirSync(this.baseDir, { recursive: true, mode: 0o700 });
+      }
+      accessSync(this.baseDir, fsConstants.R_OK | fsConstants.W_OK);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   public saveProof(buffer: Buffer, extension: ValidatedProofFile['extension']): string {
@@ -84,10 +121,18 @@ export class ProofStorage {
       return key;
     }
     if (!existsSync(this.baseDir)) {
-      mkdirSync(this.baseDir, { recursive: true });
+      mkdirSync(this.baseDir, { recursive: true, mode: 0o700 });
     }
     const safeName = basename(key);
-    writeFileSync(join(this.baseDir, safeName), buffer);
+    const finalPath = join(this.baseDir, safeName);
+    const tmpPath = `${finalPath}.tmp`;
+    writeFileSync(tmpPath, buffer, { mode: 0o600 });
+    renameSync(tmpPath, finalPath);
+    try {
+      chmodSync(finalPath, 0o600);
+    } catch {
+      // Windows NTFS ignores POSIX chmod cleanly
+    }
     return safeName;
   }
 

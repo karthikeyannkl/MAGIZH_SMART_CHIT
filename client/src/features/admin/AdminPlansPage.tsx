@@ -92,6 +92,35 @@ export function AdminPlansPage() {
                   </p>
                 </div>
 
+                <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                  <span
+                    className={`inline-flex items-center rounded-full px-2.5 py-0.5 font-semibold border ${
+                      plan.additionalBiddingEnabled
+                        ? 'bg-brand-emerald-soft text-brand-emerald border-brand-emerald/30'
+                        : 'bg-brand-surface text-brand-muted border-brand-border'
+                    }`}
+                  >
+                    {plan.additionalBiddingEnabled && plan.additionalBiddingAmountPaise ? (
+                      <>
+                        Additional Bid: +<CurrencyDisplay paise={plan.additionalBiddingAmountPaise} />
+                      </>
+                    ) : (
+                      'Additional Bid: OFF'
+                    )}
+                  </span>
+                  <span
+                    className={`inline-flex items-center rounded-full px-2.5 py-0.5 font-semibold border ${
+                      plan.referralCommissionEnabled
+                        ? 'bg-brand-gold-soft text-brand-ink border-brand-gold/40'
+                        : 'bg-brand-surface text-brand-muted border-brand-border'
+                    }`}
+                  >
+                    {plan.referralCommissionEnabled
+                      ? `Referral: 2% (Cut-off Day ${plan.referralCutoffDay ?? 15})`
+                      : 'Referral: OFF'}
+                  </span>
+                </div>
+
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 rounded-control border border-brand-border bg-brand-cream/70 p-3 text-xs">
                   <div>
                     <p className="text-brand-muted">Months</p>

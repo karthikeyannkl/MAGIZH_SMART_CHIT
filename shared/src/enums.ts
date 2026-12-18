@@ -16,19 +16,30 @@ export type ApprovalStatus = (typeof APPROVAL_STATUSES)[number];
 export const COMMISSION_ADJUSTMENT_STATUSES = [
   'PENDING',
   'APPLIED_TO_SAME_MONTH_INSTALLMENT',
+  'CARRIED_FORWARD',
   'ON_HOLD_PENDING_POLICY',
 ] as const;
 export type CommissionAdjustmentStatus = (typeof COMMISSION_ADJUSTMENT_STATUSES)[number];
 
+export const EXTERNAL_IDENTITY_PROVIDERS = ['MAGIZH_SHOPPING'] as const;
+export type ExternalIdentityProvider = (typeof EXTERNAL_IDENTITY_PROVIDERS)[number];
+
+export const EXTERNAL_LINK_STATUSES = ['PENDING_APPROVAL', 'VERIFIED', 'REVOKED'] as const;
+export type ExternalLinkStatus = (typeof EXTERNAL_LINK_STATUSES)[number];
+
 /**
- * Confirmed Q1 Payment-Sequence Commission Tiers (in basis points; 100 bps = 1%).
- * NOTE: Scope (per plan enrollment vs per member) remains Q1-Open and must not be assumed.
+ * Ratified Production Flat Referral Commission Rate (2% = 200 bps per plan when ON).
+ */
+export const FLAT_REFERRAL_COMMISSION_BPS = 200 as const;
+
+/**
+ * Legacy sequence constants retained for backward compatibility with shared money helpers.
  */
 export const CONFIRMED_COMMISSION_BPS = {
   FIRST_ELIGIBLE_PAYMENT: 200, // 2%
   SECOND_ELIGIBLE_PAYMENT: 300, // 3%
   THIRD_AND_SUBSEQUENT: 500, // 5%
-  AFTER_CUTOFF_INELIGIBLE: 0, // 0% (after 15th cut-off)
+  AFTER_CUTOFF_INELIGIBLE: 0, // 0% (after cut-off)
 } as const;
 
 export const MONTHLY_CUTOFF_DAY = 15 as const;

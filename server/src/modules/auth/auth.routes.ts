@@ -16,6 +16,7 @@ import { getPublishedPlanFromStore } from '../public/publicPlanCatalog.js';
 import { hashPassword, verifyPassword } from '../../security/password.js';
 import { generateOpaqueToken, generateRecordId, hashOpaqueToken } from '../../security/tokens.js';
 import { requireAdminAuth, requireMemberAuth } from '../../middleware/auth.js';
+import type { EmailService } from '../../services/emailService.js';
 
 function cookieOptions(env: AppEnv, maxAgeMs: number) {
   return {
@@ -57,9 +58,14 @@ function buildMemberView(store: ChitStore, userId: string): AuthenticatedMemberV
       createdAt: r.createdAt,
     }));
 
+  const externalIdentity = store.data.externalIdentities.find(
+    (ext) => ext.userId === userId && ext.provider === 'MAGIZH_SHOPPING' && ext.linkStatus !== 'REVOKED',
+  );
+
   return {
     userId: user.id,
     memberCode: profile.memberCode,
+    externalShoppingMemberId: externalIdentity?.externalMemberId ?? null,
     referralCode: profile.referralCode,
     fullName: profile.fullName,
     mobile: user.mobile,
@@ -72,7 +78,10 @@ function buildMemberView(store: ChitStore, userId: string): AuthenticatedMemberV
   };
 }
 
-export function createPublicActivationRouter(store: ChitStore): Router {
+export function createPublicActivationRouter(
+  store: ChitStore,
+  emailService?: EmailService,
+): Router {
   const router = Router();
 
   /**
@@ -123,6 +132,27 @@ export function createPublicActivationRouter(store: ChitStore): Router {
         fieldErrors: { email: ['This email address is already registered.'] },
       });
       return;
+    }
+
+    // Prevent duplicate or conflicting external MAGIZH SHOPPING Member ID mappings
+    if (input.externalShoppingMemberId) {
+      const existingExt = store.data.externalIdentities.find(
+        (ext) =>
+          ext.provider === 'MAGIZH_SHOPPING' &&
+          ext.externalMemberId.toUpperCase() === input.externalShoppingMemberId &&
+          ext.linkStatus !== 'REVOKED',
+      );
+      if (existingExt) {
+        res.status(409).json({
+          error: 'DUPLICATE_EXTERNAL_MEMBER_ID',
+          message:
+            'This MAGIZH SHOPPING Member ID is already mapped to a MAGIZH SMART CHIT account. Please log in to add another plan.',
+          fieldErrors: {
+            externalShoppingMemberId: ['This MAGIZH SHOPPING Member ID is already linked.'],
+          },
+        });
+        return;
+      }
     }
 
     // Validate optional Referral ID strictly against ACTIVE referring members
@@ -198,11 +228,31 @@ export function createPublicActivationRouter(store: ChitStore): Router {
       createdAt: now,
     });
 
-    store.save();
+    if (input.externalShoppingMemberId) {
+      store.data.externalIdentities.push({
+        id: generateRecordId('ext'),
+        userId,
+        provider: 'MAGIZH_SHOPPING',
+        externalMemberId: input.externalShoppingMemberId,
+        linkStatus: 'PENDING_APPROVAL',
+        linkedAt: now,
+        revokedAt: null,
+      });
+    }
+
+    await store.commit();
+
+    if (emailService) {
+      void emailService.sendAdminAlert(
+        `New Plan Activation Request (${memberCode})`,
+        `Applicant ${input.fullName} (${input.mobile}) requested activation for "${plan.name}".`,
+      );
+    }
 
     res.status(201).json({
       requestId,
       memberCode,
+      externalShoppingMemberId: input.externalShoppingMemberId ?? null,
       accountStatus: 'PENDING',
       requestStatus: 'PENDING',
       planName: plan.name,
@@ -215,7 +265,11 @@ export function createPublicActivationRouter(store: ChitStore): Router {
   return router;
 }
 
-export function createAuthRouter(store: ChitStore, env: AppEnv): Router {
+export function createAuthRouter(
+  store: ChitStore,
+  env: AppEnv,
+  emailService?: EmailService,
+): Router {
   const router = Router();
 
   // ======================== MEMBER AUTH ========================
@@ -320,7 +374,7 @@ export function createAuthRouter(store: ChitStore, env: AppEnv): Router {
     res.status(200).json({ status: 'logged_out' });
   });
 
-  router.post('/member/forgot-password', (req: Request, res: Response) => {
+  router.post('/member/forgot-password', async (req: Request, res: Response) => {
     const parsed = forgotPasswordSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({
@@ -352,7 +406,16 @@ export function createAuthRouter(store: ChitStore, env: AppEnv): Router {
         usedAt: null,
         createdAt: now.toISOString(),
       });
-      store.save();
+      await store.commit();
+      if (emailService) {
+        const profile = store.data.memberProfiles.find((m) => m.userId === user.id);
+        void emailService.sendPasswordResetEmail({
+          to: user.email,
+          fullName: profile?.fullName ?? 'Member',
+          rawResetToken: rawToken,
+          expiresMinutes: 30,
+        });
+      }
       if (env.NODE_ENV === 'development' || env.NODE_ENV === 'test') {
         devResetToken = rawToken;
       }

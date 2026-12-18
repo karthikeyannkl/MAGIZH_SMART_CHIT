@@ -13,7 +13,9 @@ import { bootstrapInitialAdminPrisma } from './db/adminManagement.js';
 import { hydrateStoreFromPostgres, PostgresSyncQueue } from './db/prismaPersistence.js';
 import { createPublicRouter } from './modules/public/public.routes.js';
 import { createAuthRouter, createPublicActivationRouter } from './modules/auth/auth.routes.js';
+import { createShoppingIntegrationRouter } from './modules/auth/shoppingIntegration.routes.js';
 import { createMemberRouter } from './modules/member/member.routes.js';
+import { EmailService } from './services/emailService.js';
 import { createAdminActivationsRouter } from './modules/admin/activations.routes.js';
 import { createAdminPortalRouter } from './modules/admin/admin.routes.js';
 import {
@@ -43,6 +45,7 @@ export interface CreateAppOptions {
   store?: ChitStore;
   storeOptions?: ChitStoreOptions;
   proofStorage?: ProofStorage;
+  emailService?: EmailService;
   commissionPolicy?: CommissionPolicySnapshot;
   prisma?: PrismaClient;
 }
@@ -51,9 +54,11 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): {
   app: Express;
   store: ChitStore;
   proofStorage: ProofStorage;
+  emailService: EmailService;
   prisma?: PrismaClient;
+  flushPersistence: () => Promise<void>;
 } {
-  // Block unratified Q1-Open..Q4-Open business rules from silently executing in Production
+  // Enforce ratified financial mode in Production
   assertCommissionPolicyAllowedForEnv(env);
 
   const shouldUsePostgres = Boolean(
@@ -61,6 +66,7 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): {
   );
   const prisma = options.prisma ?? (shouldUsePostgres ? getPrismaClient(env.DATABASE_URL) : undefined);
   const syncQueue = prisma ? new PostgresSyncQueue(prisma) : undefined;
+  const emailService = options.emailService ?? new EmailService(env);
 
   const defaultStoreFilePath = env.LOCAL_PRIVATE_DATA_DIR
     ? resolve(env.LOCAL_PRIVATE_DATA_DIR, `magizh-chit-${env.NODE_ENV}-store.json`)
@@ -69,6 +75,8 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): {
   const explicitBootstrapConfigured = Boolean(
     env.BOOTSTRAP_ADMIN_EMAIL && env.BOOTSTRAP_ADMIN_PASSWORD,
   );
+  const allowStarterCatalog =
+    env.NODE_ENV === 'production' ? false : (options.storeOptions?.seedStarterPlans ?? true);
 
   const store =
     options.store ??
@@ -76,17 +84,22 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): {
       // When PostgreSQL is active (always true in Staging/Production), NEVER write local JSON files.
       persist: prisma ? false : (options.storeOptions?.persist ?? true),
       filePath: defaultStoreFilePath,
+      seedStarterPlans: allowStarterCatalog,
       seedDevAdmin: prisma ? false : (options.storeOptions?.seedDevAdmin ?? explicitBootstrapConfigured),
       devAdminEmail: options.storeOptions?.devAdminEmail ?? env.BOOTSTRAP_ADMIN_EMAIL,
       devAdminPassword: options.storeOptions?.devAdminPassword ?? env.BOOTSTRAP_ADMIN_PASSWORD,
       onSave: syncQueue ? (s) => void syncQueue.enqueue(s) : options.storeOptions?.onSave,
+      onCommit: syncQueue ? (s) => syncQueue.commit(s) : options.storeOptions?.onCommit,
       ...(options.storeOptions && !prisma ? options.storeOptions : {}),
     });
 
   if (prisma) {
     const pgInit = (async () => {
       await bootstrapInitialAdminPrisma(prisma, env);
-      await hydrateStoreFromPostgres(prisma, store);
+      await hydrateStoreFromPostgres(prisma, store, {
+        seedStarterPlansWhenEmpty: env.NODE_ENV !== 'production',
+        fieldEncryptionKey: env.FIELD_ENCRYPTION_KEY,
+      });
     })();
     store.setReadyPromise(pgInit);
   }
@@ -95,6 +108,7 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): {
     options.proofStorage ??
     new ProofStorage({
       persist: options.storeOptions?.persist ?? true,
+      driver: env.PROOF_STORAGE_DRIVER,
       baseDir: env.LOCAL_PRIVATE_UPLOAD_DIR ? resolve(env.LOCAL_PRIVATE_UPLOAD_DIR) : undefined,
     });
   const app = express();
@@ -186,15 +200,35 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): {
 
   app.get(`${apiBase}/health`, async (_req: Request, res: Response) => {
     const dbConnected = prisma ? await checkDatabaseHealth(prisma) : null;
-    const statusCode = prisma && !dbConnected ? 503 : 200;
+    const storageHealthy = proofStorage.checkHealth();
+    const isHealthy = (!prisma || dbConnected === true) && storageHealthy;
+    const statusCode = isHealthy ? 200 : 503;
     res.status(statusCode).json({
       status: statusCode === 200 ? 'ok' : 'degraded',
       service: 'magizh-smart-chit-api',
       environment: env.NODE_ENV,
       financialMode: env.FINANCIAL_MODE,
       database: prisma ? (dbConnected ? 'connected' : 'disconnected') : 'in-memory-test',
-      phase: 'staging-postgres-admin-provisioning',
+      storage: {
+        driver: proofStorage.getDriver(),
+        healthy: storageHealthy,
+      },
+      email: emailService.isSmtpConfigured() ? 'smtp-configured' : 'disabled',
+      shoppingSsoEnabled: env.SHOPPING_SSO_ENABLED,
+      release: 'production-aic-cloud',
       timezone: env.APP_TIMEZONE,
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  app.get(`${apiBase}/ready`, async (_req: Request, res: Response) => {
+    const dbConnected = prisma ? await checkDatabaseHealth(prisma) : true;
+    const storageHealthy = proofStorage.checkHealth();
+    const ready = dbConnected && storageHealthy;
+    res.status(ready ? 200 : 503).json({
+      ready,
+      database: prisma ? (dbConnected ? 'connected' : 'disconnected') : 'in-memory-test',
+      storage: storageHealthy ? 'writable' : 'unavailable',
       timestamp: new Date().toISOString(),
     });
   });
@@ -202,19 +236,20 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): {
   const commissionPolicy = options.commissionPolicy ?? DEFAULT_COMMISSION_POLICY;
 
   app.use(`${apiBase}/public`, createPublicRouter(store));
-  app.use(`${apiBase}/public`, authRateLimiter, createPublicActivationRouter(store));
-  app.use(`${apiBase}/auth`, noStorePrivateData, authRateLimiter, createAuthRouter(store, env));
+  app.use(`${apiBase}/public`, authRateLimiter, createPublicActivationRouter(store, emailService));
+  app.use(`${apiBase}/auth`, noStorePrivateData, authRateLimiter, createAuthRouter(store, env, emailService));
+  app.use(`${apiBase}/auth`, noStorePrivateData, authRateLimiter, createShoppingIntegrationRouter(store, env));
   app.use(`${apiBase}/member`, noStorePrivateData, createMemberRouter(store, env));
-  app.use(`${apiBase}/member`, noStorePrivateData, createMemberPaymentsRouter(store, proofStorage, env));
+  app.use(`${apiBase}/member`, noStorePrivateData, createMemberPaymentsRouter(store, proofStorage, env, emailService));
   app.use(`${apiBase}/member`, noStorePrivateData, createMemberReferralsRouter(store, env));
   app.use(`${apiBase}/member`, noStorePrivateData, createMemberAllocationsRouter(store, env));
   app.use(`${apiBase}/member`, noStorePrivateData, createMemberNotificationsRouter(store, env));
-  app.use(`${apiBase}/admin`, noStorePrivateData, createAdminActivationsRouter(store, env));
+  app.use(`${apiBase}/admin`, noStorePrivateData, createAdminActivationsRouter(store, env, emailService));
   app.use(`${apiBase}/admin`, noStorePrivateData, createAdminPortalRouter(store, env));
   app.use(
     `${apiBase}/admin`,
     noStorePrivateData,
-    createAdminPaymentsRouter(store, proofStorage, env, commissionPolicy, prisma),
+    createAdminPaymentsRouter(store, proofStorage, env, commissionPolicy, prisma, emailService),
   );
   app.use(`${apiBase}/admin`, noStorePrivateData, createAdminReferralsRouter(store, env, commissionPolicy));
   app.use(`${apiBase}/admin`, noStorePrivateData, createAdminAllocationsRouter(store, env));
@@ -236,5 +271,14 @@ export function createApp(env: AppEnv, options: CreateAppOptions = {}): {
     });
   });
 
-  return { app, store, proofStorage, prisma };
+  return {
+    app,
+    store,
+    proofStorage,
+    emailService,
+    prisma,
+    flushPersistence: async () => {
+      if (syncQueue) await syncQueue.flush();
+    },
+  };
 }

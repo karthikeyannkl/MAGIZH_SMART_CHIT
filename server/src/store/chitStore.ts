@@ -6,6 +6,8 @@ import type {
   CommissionAdjustmentStatus,
   EligibilitySnapshot,
   EnrollmentStatus,
+  ExternalIdentityProvider,
+  ExternalLinkStatus,
   PortalScope,
 } from '@magizh/shared';
 import { hashPassword } from '../security/password.js';
@@ -33,6 +35,7 @@ export interface StoredMemberProfile {
   bankAccountHolder: string | null;
   bankName: string | null;
   accountNumberMasked: string | null;
+  accountNumberEncrypted?: string | null;
   ifscCode: string | null;
   upiId: string | null;
   createdAt: string;
@@ -189,7 +192,11 @@ export interface StoredCommissionLedger {
   commissionRateBps: number;
   commissionPaise: number;
   cutoffEligible: boolean;
+  cutoffDayApplied?: number;
+  cutoffDateBasis?: 'ADMIN_APPROVAL_DATE_IST' | 'SUBMISSION_DATE_IST';
   cutoffEvaluatedDateIst: string;
+  paymentSubmittedAt?: string | null;
+  paymentApprovedAt?: string | null;
   adjustmentStatus: CommissionAdjustmentStatus;
   approvalStatus: ApprovalStatus;
   calculatedAt: string;
@@ -204,8 +211,37 @@ export interface StoredLeaderAdjustment {
   commissionDeductionPaise: number;
   netAmountDuePaise: number;
   surplusHeldPaise: number;
+  carriedInPaise?: number;
+  carriedOutPaise?: number;
   commissionIds: string[];
   updatedAt: string;
+}
+
+export interface StoredCommissionAllocation {
+  id: string;
+  commissionLedgerId: string;
+  leaderAdjustmentId: string;
+  leaderMemberId: string;
+  appliedPaise: number;
+  idempotencyKey: string;
+  appliedAt: string;
+}
+
+export interface StoredExternalIdentity {
+  id: string;
+  userId: string;
+  provider: ExternalIdentityProvider;
+  externalMemberId: string;
+  linkStatus: ExternalLinkStatus;
+  linkedAt: string;
+  revokedAt: string | null;
+}
+
+export interface StoredSsoNonce {
+  jti: string;
+  provider: ExternalIdentityProvider;
+  expiresAt: string;
+  consumedAt: string;
 }
 
 export interface StoredSeatAllocationRequest {
@@ -264,6 +300,9 @@ export interface ChitStoreData {
   paymentLedger: StoredPaymentLedger[];
   commissionLedger: StoredCommissionLedger[];
   leaderAdjustments: StoredLeaderAdjustment[];
+  commissionAllocations: StoredCommissionAllocation[];
+  externalIdentities: StoredExternalIdentity[];
+  ssoConsumedNonces: StoredSsoNonce[];
   seatAllocationRequests: StoredSeatAllocationRequest[];
   seatAllocationRecords: StoredSeatAllocationRecord[];
   supportTickets: StoredSupportTicket[];
@@ -274,18 +313,20 @@ export interface ChitStoreData {
 export interface ChitStoreOptions {
   persist?: boolean;
   filePath?: string;
+  seedStarterPlans?: boolean;
   seedDevAdmin?: boolean;
   devAdminEmail?: string;
   devAdminPassword?: string;
   onSave?: (store: ChitStore) => void;
+  onCommit?: (store: ChitStore) => Promise<void>;
 }
 
-function createEmptyData(): ChitStoreData {
+function createEmptyData(seedStarterPlans = true): ChitStoreData {
   return {
     nextMemberSequence: 1,
     nextEnrollmentSequence: 1,
     nextTicketSequence: 1,
-    plans: createStarterPlans(),
+    plans: seedStarterPlans ? createStarterPlans() : [],
     settings: {
       organizationName: 'MAGIZH SMART CHIT',
       defaultUpiId: 'magizhchit@upi',
@@ -305,6 +346,9 @@ function createEmptyData(): ChitStoreData {
     paymentLedger: [],
     commissionLedger: [],
     leaderAdjustments: [],
+    commissionAllocations: [],
+    externalIdentities: [],
+    ssoConsumedNonces: [],
     seatAllocationRequests: [],
     seatAllocationRecords: [],
     supportTickets: [],
@@ -315,21 +359,25 @@ function createEmptyData(): ChitStoreData {
 
 /**
  * Isolated MAGIZH SMART CHIT Data Store (mirrors server/prisma/schema.prisma 1:1).
- * Uses atomic temp-file rename persistence in local dev (`server/private_data/`)
- * and pure in-memory isolation when `persist: false` in automated tests.
+ * In Staging/Production, `onCommit` persists synchronously to PostgreSQL via PrismaClient
+ * and `seedStarterPlans` is strictly disabled (`false`) in production.
  */
 export class ChitStore {
   public data: ChitStoreData;
   private readonly persist: boolean;
   private readonly filePath: string;
+  private readonly seedStarterPlans: boolean;
   private readonly onSave?: (store: ChitStore) => void;
+  private readonly onCommit?: (store: ChitStore) => Promise<void>;
   private readyPromise: Promise<void>;
 
   constructor(options: ChitStoreOptions = {}) {
     this.persist = options.persist ?? true;
+    this.seedStarterPlans = options.seedStarterPlans ?? true;
     this.filePath =
       options.filePath ?? resolve(process.cwd(), 'private_data', 'magizh-chit-dev-store.json');
     this.onSave = options.onSave;
+    this.onCommit = options.onCommit;
     this.data = this.loadInitialData();
     this.readyPromise = this.bootstrapAdminIfNeeded(options);
   }
@@ -343,17 +391,17 @@ export class ChitStore {
   }
 
   private loadInitialData(): ChitStoreData {
-    if (!this.persist) return createEmptyData();
+    if (!this.persist) return createEmptyData(this.seedStarterPlans);
     try {
       if (existsSync(this.filePath)) {
         const raw = readFileSync(this.filePath, 'utf8');
         const parsed = JSON.parse(raw) as Partial<ChitStoreData>;
-        return { ...createEmptyData(), ...parsed };
+        return { ...createEmptyData(this.seedStarterPlans), ...parsed };
       }
     } catch {
       // Fall back cleanly if file does not exist or is unreadable on first run
     }
-    return createEmptyData();
+    return createEmptyData(this.seedStarterPlans);
   }
 
   private async bootstrapAdminIfNeeded(options: ChitStoreOptions): Promise<void> {
@@ -430,6 +478,18 @@ export class ChitStore {
     const tmp = `${this.filePath}.tmp`;
     writeFileSync(tmp, JSON.stringify(this.data, null, 2), 'utf8');
     renameSync(tmp, this.filePath);
+  }
+
+  /**
+   * Synchronous durable commit hook used by PostgreSQL-first production routes.
+   * Awaits PostgreSQL persistence BEFORE sending HTTP 200/201 responses.
+   */
+  public async commit(): Promise<void> {
+    if (this.onCommit) {
+      await this.onCommit(this);
+      return;
+    }
+    this.save();
   }
 
   public allocateNextMemberIdentity(): { memberCode: string; referralCode: string } {

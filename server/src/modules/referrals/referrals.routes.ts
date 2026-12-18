@@ -40,7 +40,11 @@ function mapCommissionRow(
     commissionRateBps: c.commissionRateBps,
     commissionPaise: c.commissionPaise,
     cutoffEligible: c.cutoffEligible,
+    cutoffDayApplied: c.cutoffDayApplied ?? 15,
+    cutoffDateBasis: c.cutoffDateBasis ?? 'ADMIN_APPROVAL_DATE_IST',
     cutoffEvaluatedDateIst: c.cutoffEvaluatedDateIst,
+    paymentSubmittedAt: c.paymentSubmittedAt ?? null,
+    paymentApprovedAt: c.paymentApprovedAt ?? null,
     adjustmentStatus: c.adjustmentStatus,
     approvalStatus: c.approvalStatus,
     calculatedAt: c.calculatedAt,
@@ -62,6 +66,8 @@ function mapLeaderAdjustment(
     commissionDeductionPaise: adj.commissionDeductionPaise,
     netAmountDuePaise: adj.netAmountDuePaise,
     surplusHeldPaise: adj.surplusHeldPaise,
+    carriedInPaise: adj.carriedInPaise ?? 0,
+    carriedOutPaise: adj.carriedOutPaise ?? 0,
     updatedAt: adj.updatedAt,
   };
 }

@@ -20,7 +20,11 @@ export interface ReferralCommissionLedgerView {
   commissionRateBps: number;
   commissionPaise: number;
   cutoffEligible: boolean;
+  cutoffDayApplied?: number;
+  cutoffDateBasis?: 'ADMIN_APPROVAL_DATE_IST' | 'SUBMISSION_DATE_IST';
   cutoffEvaluatedDateIst: string;
+  paymentSubmittedAt?: string | null;
+  paymentApprovedAt?: string | null;
   adjustmentStatus: CommissionAdjustmentStatus;
   approvalStatus: ApprovalStatus;
   calculatedAt: string;
@@ -36,6 +40,8 @@ export interface LeaderAdjustmentView {
   commissionDeductionPaise: number;
   netAmountDuePaise: number;
   surplusHeldPaise: number;
+  carriedInPaise?: number;
+  carriedOutPaise?: number;
   updatedAt: string;
 }
 
@@ -69,9 +75,10 @@ export const adminCorrectReferralSchema = z.object({
 export type AdminCorrectReferralInput = z.infer<typeof adminCorrectReferralSchema>;
 
 export interface CommissionPolicySnapshot {
+  rateModel?: 'FLAT_PER_PLAN' | 'SEQUENCE_TIERS';
   sequenceScope: 'PER_ENROLLMENT' | 'PER_MEMBER';
   cutoffDateBasis: 'SUBMISSION_DATE_IST' | 'ADMIN_APPROVAL_DATE_IST';
-  surplusPolicy: 'HOLD_FOR_ADMIN_REVIEW';
+  surplusPolicy: 'CARRY_FORWARD_NEXT_INSTALLMENT' | 'HOLD_FOR_ADMIN_REVIEW';
   multiPlanTarget: 'MATCHING_PLAN_THEN_OLDEST_ACTIVE';
   partialPaymentTrigger: 'FULL_MONTH_THRESHOLD_ONLY' | 'EVERY_APPROVED_PAYMENT';
   confirmedTiers: {

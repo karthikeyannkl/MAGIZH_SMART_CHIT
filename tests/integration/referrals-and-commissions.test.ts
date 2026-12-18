@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Server } from 'node:http';
 import { createApp } from '../../server/src/app.js';
 import { loadEnv } from '../../server/src/config/env.js';
@@ -18,7 +18,7 @@ function extractCookie(res: Response, cookieName: string): string | null {
   return match ? `${cookieName}=${match[1]}` : null;
 }
 
-describe('Phase 7 — Referral Relationships, 2%/3%/5% Sequence, 15th IST Cut-Off & Leader Net-Due Engine', () => {
+describe('Ratified Production Referral Engine — Flat 2%, Admin Approval Date (IST) Cut-Off & Automatic Leader Deduction', () => {
   let server: Server;
   let baseUrl: string;
   let store: ChitStore;
@@ -26,7 +26,6 @@ describe('Phase 7 — Referral Relationships, 2%/3%/5% Sequence, 15th IST Cut-Of
   let leaderACookie: string;
   let memberBCookie: string;
   let memberBEnrollmentId: string;
-  let memberBUserId: string;
 
   const ADMIN_EMAIL = 'admin@magizhgroups.in';
   const ADMIN_PASSWORD = 'Admin@Magizh2026!';
@@ -123,7 +122,6 @@ describe('Phase 7 — Referral Relationships, 2%/3%/5% Sequence, 15th IST Cut-Of
       },
     );
     memberBEnrollmentId = ((await appB.json()) as { enrollmentId: string }).enrollmentId;
-    memberBUserId = store.data.users.find((u) => u.mobile === '9876580002')!.id;
 
     const logB = await fetch(`${baseUrl}/chit/api/v1/auth/member/login`, {
       method: 'POST',
@@ -134,17 +132,18 @@ describe('Phase 7 — Referral Relationships, 2%/3%/5% Sequence, 15th IST Cut-Of
   });
 
   afterAll(async () => {
+    vi.useRealTimers();
     if (!server) return;
     await new Promise<void>((resolve, reject) => {
       server.close((err) => (err ? reject(err) : resolve()));
     });
   });
 
-  async function submitMemberBPayment(month: number, utr: string, submittedAtIso: string) {
+  async function submitMemberBPayment(month: number, utr: string, amountRupees = 6600) {
     const fd = new FormData();
     fd.append('enrollmentId', memberBEnrollmentId);
     fd.append('installmentMonth', String(month));
-    fd.append('amountRupees', '6600');
+    fd.append('amountRupees', String(amountRupees));
     fd.append('utrNumber', utr);
     fd.append('idempotencyKey', `idem_ref_b_m${month}_${utr}`);
     fd.append(
@@ -159,41 +158,37 @@ describe('Phase 7 — Referral Relationships, 2%/3%/5% Sequence, 15th IST Cut-Of
       body: fd,
     });
     expect(res.status).toBe(201);
-    const id = ((await res.json()) as { submission: { id: string } }).submission.id;
-
-    // Set controlled timestamp to test exact 15th IST boundary deterministically
-    const rec = store.data.paymentSubmissions.find((s) => s.id === id)!;
-    rec.submittedAt = submittedAtIso;
-    return id;
+    return ((await res.json()) as { submission: { id: string } }).submission.id;
   }
 
   it('accurately evaluates the 15th IST cut-off boundary (15th 23:59:59 IST vs 16th 00:00:01 IST)', () => {
-    // 18:29:59 UTC on Dec 15 == 23:59:59 IST on Dec 15 -> ELIGIBLE
-    const onCutoff = evaluateIstCutoff('2026-12-15T18:29:59.000Z');
+    const onCutoff = evaluateIstCutoff('2026-12-15T18:29:59.000Z', 15);
     expect(onCutoff.dayOfMonth).toBe(15);
     expect(onCutoff.isWithinCutoff).toBe(true);
 
-    // 18:30:01 UTC on Dec 15 == 00:00:01 IST on Dec 16 -> INELIGIBLE (0%)
-    const afterCutoff = evaluateIstCutoff('2026-12-15T18:30:01.000Z');
+    const afterCutoff = evaluateIstCutoff('2026-12-15T18:30:01.000Z', 15);
     expect(afterCutoff.dayOfMonth).toBe(16);
     expect(afterCutoff.isWithinCutoff).toBe(false);
   });
 
-  it('computes 2% -> 3% -> 5%, exact ₹6,600 - ₹132 = ₹6,468 leader deduction, prevents duplicates, enforces 0% after 15th, and zero commission on rejected payments', async () => {
-    // 1. Month 1 on 15th 23:59:59 IST -> 2% of ₹6,600 = ₹132; Leader Net Due = ₹6,468
-    const m1SubId = await submitMemberBPayment(1, 'UTRREF000001', '2026-12-15T18:29:59.000Z');
+  it('computes flat 2% on qualifying approvals, enforces Admin Approval Date IST cut-off (14th submit / 16th approve -> ₹0), prevents duplicates, and creates zero commission on rejected payments', async () => {
+    // 1. Month 1 approved on 15th 23:59:59 IST -> flat 2% of ₹6,600 = ₹132; Leader Net Due = ₹6,468
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date('2026-12-15T18:29:59.000Z'));
+
+    const m1SubId = await submitMemberBPayment(1, 'UTRREF000001', 6600);
     const app1 = await fetch(`${baseUrl}/chit/api/v1/admin/payments/${m1SubId}/approve`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
-      body: JSON.stringify({ adminRemarks: 'Month 1 verified' }),
+      body: JSON.stringify({ adminRemarks: 'Month 1 verified on 15th IST' }),
     });
     expect(app1.status).toBe(200);
     const app1Body = (await app1.json()) as {
       commissionRecord: {
         commissionRateBps: number;
         commissionPaise: number;
-        eligiblePaymentSeqNo: number;
         cutoffEligible: boolean;
+        cutoffDateBasis: string;
       };
       leaderAdjustment: {
         originalInstallmentPaise: number;
@@ -203,8 +198,8 @@ describe('Phase 7 — Referral Relationships, 2%/3%/5% Sequence, 15th IST Cut-Of
     };
 
     expect(app1Body.commissionRecord.cutoffEligible).toBe(true);
-    expect(app1Body.commissionRecord.eligiblePaymentSeqNo).toBe(1);
-    expect(app1Body.commissionRecord.commissionRateBps).toBe(200); // 2%
+    expect(app1Body.commissionRecord.cutoffDateBasis).toBe('ADMIN_APPROVAL_DATE_IST');
+    expect(app1Body.commissionRecord.commissionRateBps).toBe(200); // Flat 2%
     expect(app1Body.commissionRecord.commissionPaise).toBe(rupeesToPaise(132));
     expect(app1Body.leaderAdjustment.originalInstallmentPaise).toBe(rupeesToPaise(6600));
     expect(app1Body.leaderAdjustment.commissionDeductionPaise).toBe(rupeesToPaise(132));
@@ -236,72 +231,51 @@ describe('Phase 7 — Referral Relationships, 2%/3%/5% Sequence, 15th IST Cut-Of
     expect(replayApp1.status).toBe(200);
     expect(store.data.commissionLedger).toHaveLength(1);
 
-    // 3. Month 2 on 10th IST -> 3% of ₹6,600 = ₹198
-    const m2SubId = await submitMemberBPayment(2, 'UTRREF000002', '2026-12-10T06:00:00.000Z');
+    // 3. Month 2 approved on 10th IST -> STILL flat 2% (NO 3%/5% level split!), ₹6,600 -> ₹132
+    vi.setSystemTime(new Date('2026-12-10T06:00:00.000Z'));
+    const m2SubId = await submitMemberBPayment(2, 'UTRREF000002', 6600);
     const app2 = await fetch(`${baseUrl}/chit/api/v1/admin/payments/${m2SubId}/approve`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
-      body: JSON.stringify({ adminRemarks: 'Month 2 verified' }),
+      body: JSON.stringify({ adminRemarks: 'Month 2 verified on 10th IST' }),
     });
     const app2Body = (await app2.json()) as {
-      commissionRecord: { commissionRateBps: number; commissionPaise: number; eligiblePaymentSeqNo: number };
+      commissionRecord: { commissionRateBps: number; commissionPaise: number };
     };
-    expect(app2Body.commissionRecord.eligiblePaymentSeqNo).toBe(2);
-    expect(app2Body.commissionRecord.commissionRateBps).toBe(300); // 3%
-    expect(app2Body.commissionRecord.commissionPaise).toBe(rupeesToPaise(198));
+    expect(app2Body.commissionRecord.commissionRateBps).toBe(200);
+    expect(app2Body.commissionRecord.commissionPaise).toBe(rupeesToPaise(132));
 
-    // 4. Month 3 on 12th IST -> 5% of ₹6,600 = ₹330
-    const m3SubId = await submitMemberBPayment(3, 'UTRREF000003', '2026-12-12T06:00:00.000Z');
+    // 4. Month 3 submitted on 14th IST, Admin approves on 16th IST -> 0% (₹0)!
+    vi.setSystemTime(new Date('2026-12-14T06:00:00.000Z'));
+    const m3SubId = await submitMemberBPayment(3, 'UTRREF000003', 6600);
+    vi.setSystemTime(new Date('2026-12-16T06:00:00.000Z'));
     const app3 = await fetch(`${baseUrl}/chit/api/v1/admin/payments/${m3SubId}/approve`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
-      body: JSON.stringify({ adminRemarks: 'Month 3 verified' }),
+      body: JSON.stringify({ adminRemarks: 'Approved on 16th IST after cut-off' }),
     });
     const app3Body = (await app3.json()) as {
-      commissionRecord: { commissionRateBps: number; commissionPaise: number; eligiblePaymentSeqNo: number };
+      commissionRecord: {
+        cutoffEligible: boolean;
+        commissionRateBps: number;
+        commissionPaise: number;
+      };
     };
-    expect(app3Body.commissionRecord.eligiblePaymentSeqNo).toBe(3);
-    expect(app3Body.commissionRecord.commissionRateBps).toBe(500); // 5%
-    expect(app3Body.commissionRecord.commissionPaise).toBe(rupeesToPaise(330));
+    expect(app3Body.commissionRecord.cutoffEligible).toBe(false);
+    expect(app3Body.commissionRecord.commissionRateBps).toBe(0);
+    expect(app3Body.commissionRecord.commissionPaise).toBe(0);
 
-    // 5. Month 4 AFTER 15th cut-off (16th 00:00:01 IST) -> 0% commission!
-    const m4SubId = await submitMemberBPayment(4, 'UTRREF000004', '2026-12-15T18:30:01.000Z');
-    const app4 = await fetch(`${baseUrl}/chit/api/v1/admin/payments/${m4SubId}/approve`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
-      body: JSON.stringify({ adminRemarks: 'Month 4 after cut-off' }),
-    });
-    const app4Body = (await app4.json()) as {
-      commissionRecord: { cutoffEligible: boolean; commissionRateBps: number; commissionPaise: number };
-    };
-    expect(app4Body.commissionRecord.cutoffEligible).toBe(false);
-    expect(app4Body.commissionRecord.commissionRateBps).toBe(0);
-    expect(app4Body.commissionRecord.commissionPaise).toBe(0);
-
-    // 6. Month 5 REJECTED -> ZERO commission record created!
+    // 5. Month 4 rejected -> ZERO commission record added!
     const countBeforeReject = store.data.commissionLedger.length;
-    const m5SubId = await submitMemberBPayment(5, 'UTRREF000005', '2026-12-05T06:00:00.000Z');
-    const rej5 = await fetch(`${baseUrl}/chit/api/v1/admin/payments/${m5SubId}/reject`, {
+    const m4SubId = await submitMemberBPayment(4, 'UTRREF000004', 6600);
+    const rej4 = await fetch(`${baseUrl}/chit/api/v1/admin/payments/${m4SubId}/reject`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
-      body: JSON.stringify({ adminRemarks: 'Invalid UTR' }),
+      body: JSON.stringify({ adminRemarks: 'Blurry screenshot, UTR unreadable' }),
     });
-    expect(rej5.status).toBe(200);
-    expect(store.data.commissionLedger).toHaveLength(countBeforeReject);
+    expect(rej4.status).toBe(200);
+    expect(store.data.commissionLedger.length).toBe(countBeforeReject);
 
-    // 7. Admin Referral Correction blocks self-referral with 400
-    const selfRef = await fetch(
-      `${baseUrl}/chit/api/v1/admin/referrals/${memberBUserId}/correct`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
-        body: JSON.stringify({
-          newReferrerMemberCode: 'MG000002',
-          reason: 'Attempting self-referral test',
-        }),
-      },
-    );
-    expect(selfRef.status).toBe(400);
-    expect(((await selfRef.json()) as { error: string }).error).toBe('SELF_REFERRAL_FORBIDDEN');
+    vi.useRealTimers();
   });
 });

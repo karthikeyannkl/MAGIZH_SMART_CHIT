@@ -57,6 +57,20 @@ export const adminUpsertPlanSchema = z
     allocationAndSelectionRules: z.array(z.string().trim().min(3)).default([]),
     prizeEligibility: z.array(z.string().trim().min(3)).default([]),
     cancellationAndDefaultRules: z.array(z.string().trim().min(3)).default([]),
+    additionalBiddingEnabled: z.boolean().default(false),
+    additionalBiddingAmountRupees: z.coerce
+      .number()
+      .nonnegative('Additional bidding amount cannot be negative.')
+      .max(10_000_000)
+      .default(0),
+    referralCommissionEnabled: z.boolean().default(false),
+    referralCommissionRatePercent: z.coerce.number().min(0).max(100).default(2),
+    referralCutoffDay: z.coerce
+      .number()
+      .int('Cut-off day must be a whole number.')
+      .min(1, 'Cut-off day must be between 1 and 31.')
+      .max(31, 'Cut-off day must be between 1 and 31.')
+      .default(15),
     changeReason: z.string().trim().max(300).optional(),
     monthlySchedules: z
       .array(monthlyScheduleRowInputSchema)
@@ -71,6 +85,13 @@ export const adminUpsertPlanSchema = z
     {
       message: 'Each month number in the schedule must be unique.',
       path: ['monthlySchedules'],
+    },
+  )
+  .refine(
+    (data) => !data.additionalBiddingEnabled || data.additionalBiddingAmountRupees > 0,
+    {
+      message: 'Enter an Additional Bidding Amount greater than ₹0 when Additional Bidding is ON.',
+      path: ['additionalBiddingAmountRupees'],
     },
   );
 
@@ -157,6 +178,11 @@ export interface AdminPlanView {
   prizeEligibility: string[];
   cancellationAndDefaultRules: string[];
   termsAndConditions: string[];
+  additionalBiddingEnabled?: boolean;
+  additionalBiddingAmountPaise?: number;
+  referralCommissionEnabled?: boolean;
+  referralCommissionRateBps?: number;
+  referralCutoffDay?: number;
   isIllustrativeDevCatalog: boolean;
   createdAt: string;
   updatedAt: string;

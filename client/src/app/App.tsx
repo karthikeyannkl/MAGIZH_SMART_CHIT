@@ -143,11 +143,13 @@ const AdminAuditPage = lazy(() =>
 const AdminSettingsPage = lazy(() =>
   import('../features/admin/AdminSettingsPage').then((m) => ({ default: m.AdminSettingsPage })),
 );
-const DesignSystemShowcase = lazy(() =>
-  import('../features/design-system/DesignSystemShowcase').then((m) => ({
-    default: m.DesignSystemShowcase,
-  })),
-);
+const DesignSystemShowcase = import.meta.env.DEV
+  ? lazy(() =>
+      import('../features/design-system/DesignSystemShowcase').then((m) => ({
+        default: m.DesignSystemShowcase,
+      })),
+    )
+  : null;
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -222,8 +224,10 @@ export function App() {
                 <Route path="settings" element={<AdminSettingsPage />} />
               </Route>
 
-              {/* Internal Phase 1 Design System Reference */}
-              <Route path="design-system" element={<DesignSystemShowcase />} />
+              {/* Internal Design System Reference (development builds only; excluded from production) */}
+              {DesignSystemShowcase && (
+                <Route path="design-system" element={<DesignSystemShowcase />} />
+              )}
 
               {/* Safe Fallback */}
               <Route path="*" element={<Navigate to="/" replace />} />

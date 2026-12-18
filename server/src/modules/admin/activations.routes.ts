@@ -7,8 +7,14 @@ import type { AppEnv } from '../../config/env.js';
 import type { ChitStore } from '../../store/chitStore.js';
 import { requireAdminAuth } from '../../middleware/auth.js';
 import { generateRecordId } from '../../security/tokens.js';
+import { applyPendingCarryForwardToNewEnrollment } from '../referrals/commissionEngine.js';
+import type { EmailService } from '../../services/emailService.js';
 
-export function createAdminActivationsRouter(store: ChitStore, env: AppEnv): Router {
+export function createAdminActivationsRouter(
+  store: ChitStore,
+  env: AppEnv,
+  emailService?: EmailService,
+): Router {
   const router = Router();
 
   router.use(requireAdminAuth(store, env, 'activations.review'));
@@ -71,7 +77,7 @@ export function createAdminActivationsRouter(store: ChitStore, env: AppEnv): Rou
    * Activates member account (if pending), creates plan enrollment, locks permanent referral,
    * and writes an immutable AdminAuditLog entry.
    */
-  router.post('/activation-requests/:id/approve', (req: Request, res: Response) => {
+  router.post('/activation-requests/:id/approve', async (req: Request, res: Response) => {
     const rawId = req.params.id;
     const id = Array.isArray(rawId) ? rawId[0] : rawId;
     const parsed = adminReviewDecisionSchema.safeParse(req.body ?? {});
@@ -108,7 +114,7 @@ export function createAdminActivationsRouter(store: ChitStore, env: AppEnv): Rou
 
     const enrollmentCode = store.allocateNextEnrollmentCode(request.planCode);
     const enrollmentId = generateRecordId('enr');
-    store.data.enrollments.push({
+    const newEnrollment = {
       id: enrollmentId,
       memberId: user.id,
       planId: request.planId,
@@ -118,10 +124,21 @@ export function createAdminActivationsRouter(store: ChitStore, env: AppEnv): Rou
       planVersionNumber: request.planVersionNumber,
       durationMonths: request.durationMonths,
       enrollmentCode,
-      status: 'ACTIVE',
+      status: 'ACTIVE' as const,
       activatedAt: now,
       activatedByAdminId: req.adminAuth!.userId,
-    });
+    };
+    store.data.enrollments.push(newEnrollment);
+
+    // Verify any pending MAGIZH SHOPPING external identity mapping for this approved member
+    for (const ext of store.data.externalIdentities) {
+      if (ext.userId === user.id && ext.linkStatus === 'PENDING_APPROVAL') {
+        ext.linkStatus = 'VERIFIED';
+      }
+    }
+
+    // Automatically apply any pending carried-forward commission credits to this newly active plan
+    applyPendingCarryForwardToNewEnrollment(store, newEnrollment);
 
     // Lock permanent referral relationship if provided and not self-referral
     let linkedReferrerMemberCode: string | null = null;
@@ -176,7 +193,17 @@ export function createAdminActivationsRouter(store: ChitStore, env: AppEnv): Rou
       body: `Your plan "${request.planName}" (${enrollmentCode}) is now active. Welcome to MAGIZH SMART CHIT.`,
     });
 
-    store.save();
+    await store.commit();
+
+    if (emailService) {
+      void emailService.sendActivationDecisionEmail({
+        to: user.email,
+        fullName: profile.fullName,
+        memberCode: profile.memberCode,
+        planName: request.planName,
+        approved: true,
+      });
+    }
 
     res.status(200).json({
       status: 'APPROVED',
@@ -191,7 +218,7 @@ export function createAdminActivationsRouter(store: ChitStore, env: AppEnv): Rou
   /**
    * POST /chit/api/v1/admin/activation-requests/:id/reject
    */
-  router.post('/activation-requests/:id/reject', (req: Request, res: Response) => {
+  router.post('/activation-requests/:id/reject', async (req: Request, res: Response) => {
     const rawId = req.params.id;
     const id = Array.isArray(rawId) ? rawId[0] : rawId;
     const parsed = adminReviewDecisionSchema.safeParse(req.body ?? {});
@@ -243,7 +270,19 @@ export function createAdminActivationsRouter(store: ChitStore, env: AppEnv): Rou
       ipAddress: req.ip ?? null,
     });
 
-    store.save();
+    await store.commit();
+
+    if (emailService && user) {
+      const profile = store.data.memberProfiles.find((m) => m.userId === user.id);
+      void emailService.sendActivationDecisionEmail({
+        to: user.email,
+        fullName: profile?.fullName ?? 'Applicant',
+        memberCode: profile?.memberCode ?? '',
+        planName: request.planName,
+        approved: false,
+        adminNote: parsed.data.adminNote ?? null,
+      });
+    }
 
     res.status(200).json({
       status: 'REJECTED',

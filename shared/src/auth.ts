@@ -21,6 +21,16 @@ export const optionalReferralCodeSchema = z
   .optional()
   .transform((val) => (val && val.length > 0 ? val.toUpperCase() : undefined));
 
+export const optionalExternalShoppingMemberIdSchema = z
+  .string()
+  .trim()
+  .max(64, 'MAGIZH SHOPPING Member ID is too long.')
+  .optional()
+  .transform((val) => (val && val.length > 0 ? val.toUpperCase() : undefined))
+  .refine((val) => !val || /^[A-Z0-9_-]{3,64}$/.test(val), {
+    message: 'Enter a valid MAGIZH SHOPPING Member ID (letters, numbers, hyphen, or underscore).',
+  });
+
 export const publicActivationRegistrationSchema = z
   .object({
     planSlug: z.string().trim().min(1, 'Selected chit plan is required.'),
@@ -31,11 +41,26 @@ export const publicActivationRegistrationSchema = z
     password: strongPasswordSchema,
     confirmPassword: z.string(),
     referralCode: optionalReferralCodeSchema,
+    externalShoppingMemberId: optionalExternalShoppingMemberIdSchema,
   })
   .refine((data) => data.password === data.confirmPassword, {
     message: 'Passwords do not match.',
     path: ['confirmPassword'],
   });
+
+export const ssoExchangeSchema = z.object({
+  assertion: z.string().trim().min(32, 'Signed SSO assertion is required.'),
+});
+
+export const ssoLinkAccountSchema = z.object({
+  assertion: z.string().trim().min(32, 'Signed SSO assertion is required.'),
+  mobile: indianMobileSchema,
+  password: z.string().min(1, 'Existing MAGIZH SMART CHIT password is required.'),
+});
+
+export const ssoBackchannelLogoutSchema = z.object({
+  logoutToken: z.string().trim().min(32, 'Signed back-channel logout token is required.'),
+});
 
 export type PublicActivationRegistrationInput = z.infer<typeof publicActivationRegistrationSchema>;
 
@@ -122,6 +147,7 @@ export type AdminReviewDecisionInput = z.infer<typeof adminReviewDecisionSchema>
 export interface AuthenticatedMemberView {
   userId: string;
   memberCode: string;
+  externalShoppingMemberId?: string | null;
   referralCode: string;
   fullName: string;
   mobile: string;

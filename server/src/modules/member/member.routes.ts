@@ -18,28 +18,27 @@ import type { AppEnv } from '../../config/env.js';
 import type { ChitStore, StoredEnrollment } from '../../store/chitStore.js';
 import { requireMemberAuth } from '../../middleware/auth.js';
 import {
-  getLockedPlanDetailForEnrollment,
+  buildEffectiveSchedulesForEnrollment,
   getPublishedPlanFromStore,
   listPublishedPlansFromStore,
 } from '../public/publicPlanCatalog.js';
-import { getLeaderAdjustmentForEnrollmentMonth } from '../referrals/commissionEngine.js';
+import {
+  getEnrollmentAllocatedMonth,
+  getLeaderAdjustmentForEnrollmentMonth,
+  getMemberUnappliedCommissionBalancePaise,
+} from '../referrals/commissionEngine.js';
+import { encryptSensitiveField, maskAccountNumber } from '../../security/encryption.js';
 import { generateRecordId } from '../../security/tokens.js';
 
-function maskAccountNumber(accountNumber: string): string {
-  const visible = accountNumber.slice(-4);
-  return `${'X'.repeat(Math.max(4, accountNumber.length - 4))}${visible}`;
-}
-
 function buildEnrollmentCard(store: ChitStore, enrollment: StoredEnrollment): MemberEnrollmentCard {
-  const planDetail = getLockedPlanDetailForEnrollment(
-    store.data.plans,
-    enrollment.planId,
-    enrollment.planVersionNumber,
-  );
-  const schedules = planDetail?.monthlySchedules ?? [];
-  const totalScheduledPaise =
-    planDetail?.totalContributionPaise ??
-    schedules.reduce((acc, s) => acc + s.installmentPaise, 0);
+  const allocatedMonth = getEnrollmentAllocatedMonth(store, enrollment.id);
+  const schedules = buildEffectiveSchedulesForEnrollment({
+    plans: store.data.plans,
+    planId: enrollment.planId,
+    planVersionNumber: enrollment.planVersionNumber,
+    memberAllocatedMonth: allocatedMonth,
+  });
+  const totalScheduledPaise = schedules.reduce((acc, s) => acc + s.installmentPaise, 0);
 
   const ledgerEntries = store.data.paymentLedger.filter(
     (entry) => entry.enrollmentId === enrollment.id,
@@ -120,14 +119,14 @@ export function createMemberRouter(store: ChitStore, env: AppEnv): Router {
     let nextPaymentDue: MemberDashboardSummary['nextPaymentDue'] = null;
     const firstActive = activeCards[0];
     if (firstActive && firstActive.outstandingPaise > 0) {
-      const planDetail = getLockedPlanDetailForEnrollment(
-        store.data.plans,
-        firstActive.planId,
-        firstActive.planVersionNumber,
-      );
-      const dueRow = planDetail?.monthlySchedules.find(
-        (s) => s.monthNumber === firstActive.currentMonth,
-      );
+      const allocatedMonth = getEnrollmentAllocatedMonth(store, firstActive.id);
+      const effectiveSchedules = buildEffectiveSchedulesForEnrollment({
+        plans: store.data.plans,
+        planId: firstActive.planId,
+        planVersionNumber: firstActive.planVersionNumber,
+        memberAllocatedMonth: allocatedMonth,
+      });
+      const dueRow = effectiveSchedules.find((s) => s.monthNumber === firstActive.currentMonth);
       const leaderAdj = getLeaderAdjustmentForEnrollmentMonth(
         store,
         firstActive.id,
@@ -158,6 +157,7 @@ export function createMemberRouter(store: ChitStore, env: AppEnv): Router {
       totalApprovedPaymentsPaise,
       totalPendingPaymentsPaise,
       nextPaymentDue,
+      carriedForwardCommissionBalancePaise: getMemberUnappliedCommissionBalancePaise(store, memberId),
       totalOutstandingPaise,
     };
 
@@ -219,12 +219,13 @@ export function createMemberRouter(store: ChitStore, env: AppEnv): Router {
     }
 
     const card = buildEnrollmentCard(store, enrollment);
-    const planDetail = getLockedPlanDetailForEnrollment(
-      store.data.plans,
-      enrollment.planId,
-      enrollment.planVersionNumber,
-    );
-    const schedules = planDetail?.monthlySchedules ?? [];
+    const allocatedMonth = getEnrollmentAllocatedMonth(store, enrollment.id);
+    const schedules = buildEffectiveSchedulesForEnrollment({
+      plans: store.data.plans,
+      planId: enrollment.planId,
+      planVersionNumber: enrollment.planVersionNumber,
+      memberAllocatedMonth: allocatedMonth,
+    });
     const dueRow = schedules.find((s) => s.monthNumber === card.currentMonth);
     const leaderAdj = getLeaderAdjustmentForEnrollmentMonth(
       store,
@@ -398,9 +399,10 @@ export function createMemberRouter(store: ChitStore, env: AppEnv): Router {
     const commissionApprovedPaise = myCommissions
       .filter((c) => c.approvalStatus === 'APPROVED')
       .reduce((acc, c) => acc + c.commissionPaise, 0);
-    const commissionAdjustedOrPaidPaise = myCommissions
-      .filter((c) => c.adjustmentStatus === 'APPLIED_TO_SAME_MONTH_INSTALLMENT')
-      .reduce((acc, c) => acc + c.commissionPaise, 0);
+    const commissionAdjustedOrPaidPaise = store.data.commissionAllocations
+      .filter((a) => a.leaderMemberId === memberId)
+      .reduce((acc, a) => acc + a.appliedPaise, 0);
+    const carriedForwardBalancePaise = getMemberUnappliedCommissionBalancePaise(store, memberId);
 
     const dashboard: MemberReferralDashboardView = {
       referralCode: profile.referralCode,
@@ -412,6 +414,7 @@ export function createMemberRouter(store: ChitStore, env: AppEnv): Router {
       commissionPendingPaise,
       commissionApprovedPaise,
       commissionAdjustedOrPaidPaise,
+      carriedForwardBalancePaise,
       directReferrals,
     };
 
@@ -436,7 +439,7 @@ export function createMemberRouter(store: ChitStore, env: AppEnv): Router {
     res.status(200).json({ bankDetails });
   });
 
-  router.put('/bank-details', (req: Request, res: Response) => {
+  router.put('/bank-details', async (req: Request, res: Response) => {
     const memberId = req.memberAuth!.userId;
     const parsed = memberBankDetailsSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -453,10 +456,14 @@ export function createMemberRouter(store: ChitStore, env: AppEnv): Router {
     profile.bankAccountHolder = parsed.data.bankAccountHolder;
     profile.bankName = parsed.data.bankName;
     profile.accountNumberMasked = maskAccountNumber(parsed.data.accountNumber);
+    profile.accountNumberEncrypted = encryptSensitiveField(
+      parsed.data.accountNumber,
+      env.FIELD_ENCRYPTION_KEY,
+    );
     profile.ifscCode = parsed.data.ifscCode;
     profile.upiId = parsed.data.upiId ?? null;
     profile.updatedAt = now;
-    store.save();
+    await store.commit();
 
     const bankDetails: MemberBankDetailsView = {
       bankAccountHolder: profile.bankAccountHolder,

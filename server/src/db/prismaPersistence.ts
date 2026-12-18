@@ -5,12 +5,14 @@ import { SUPER_ADMIN_PERMISSIONS } from './adminManagement.js';
 import type {
   ChitStore,
   StoredAuditLog,
+  StoredCommissionAllocation,
   StoredCommissionLedger,
   StoredLeaderAdjustment,
   StoredNotification,
   StoredPaymentLedger,
   StoredPaymentSubmission,
 } from '../store/chitStore.js';
+import { decryptSensitiveField, maskAccountNumber } from '../security/encryption.js';
 import type { StoredChitPlan } from '../modules/public/publicPlanCatalog.js';
 
 interface PlanRulesMetadata {
@@ -29,6 +31,7 @@ interface PlanRulesMetadata {
 export async function hydrateStoreFromPostgres(
   prisma: PrismaClient,
   store: ChitStore,
+  options: { seedStarterPlansWhenEmpty?: boolean; fieldEncryptionKey?: string } = {},
 ): Promise<void> {
   const [
     users,
@@ -44,6 +47,9 @@ export async function hydrateStoreFromPostgres(
     paymentLedger,
     commissionLedger,
     leaderAdjustments,
+    commissionAllocations,
+    externalIdentities,
+    ssoConsumedNonces,
     allocationRequests,
     allocationRecords,
     supportTickets,
@@ -72,6 +78,9 @@ export async function hydrateStoreFromPostgres(
     prisma.paymentLedger.findMany(),
     prisma.referralCommissionLedger.findMany(),
     prisma.leaderInstallmentAdjustment.findMany(),
+    prisma.commissionAdjustmentAllocation.findMany(),
+    prisma.memberExternalIdentity.findMany(),
+    prisma.ssoConsumedNonce.findMany(),
     prisma.seatAllocationRequest.findMany({ include: { enrollment: { include: { plan: true } } } }),
     prisma.seatAllocationRecord.findMany(),
     prisma.supportTicket.findMany(),
@@ -91,20 +100,28 @@ export async function hydrateStoreFromPostgres(
     updatedAt: u.updatedAt.toISOString(),
   }));
 
-  store.data.memberProfiles = memberProfiles.map((m) => ({
-    userId: m.userId,
-    memberCode: m.memberCode,
-    fullName: m.fullName,
-    townCity: m.townCity,
-    referralCode: m.referralCode,
-    bankAccountHolder: m.bankAccountHolder,
-    bankName: m.bankName,
-    accountNumberMasked: m.accountNumberEncrypted,
-    ifscCode: m.ifscCode,
-    upiId: m.upiId,
-    createdAt: m.createdAt.toISOString(),
-    updatedAt: m.updatedAt.toISOString(),
-  }));
+  store.data.memberProfiles = memberProfiles.map((m) => {
+    let masked: string | null = null;
+    if (m.accountNumberEncrypted) {
+      const decrypted = decryptSensitiveField(m.accountNumberEncrypted, options.fieldEncryptionKey);
+      masked = decrypted ? maskAccountNumber(decrypted) : m.accountNumberEncrypted;
+    }
+    return {
+      userId: m.userId,
+      memberCode: m.memberCode,
+      fullName: m.fullName,
+      townCity: m.townCity,
+      referralCode: m.referralCode,
+      bankAccountHolder: m.bankAccountHolder,
+      bankName: m.bankName,
+      accountNumberMasked: masked,
+      accountNumberEncrypted: m.accountNumberEncrypted,
+      ifscCode: m.ifscCode,
+      upiId: m.upiId,
+      createdAt: m.createdAt.toISOString(),
+      updatedAt: m.updatedAt.toISOString(),
+    };
+  });
 
   store.data.adminUsers = adminUsers.map((a) => ({
     userId: a.userId,
@@ -159,6 +176,11 @@ export async function hydrateStoreFromPostgres(
         prizeEligibility: meta.prizeEligibility ?? [],
         cancellationAndDefaultRules: meta.cancellationAndDefaultRules ?? [],
         termsAndConditions: meta.termsAndConditions ?? [],
+        additionalBiddingEnabled: p.additionalBiddingEnabled,
+        additionalBiddingAmountPaise: bigIntToSafePaise(p.additionalBiddingAmountPaise),
+        referralCommissionEnabled: p.referralCommissionEnabled,
+        referralCommissionRateBps: p.referralCommissionRateBps,
+        referralCutoffDay: p.referralCutoffDay,
         isIllustrativeDevCatalog: p.isIllustrativeDevCatalog,
         createdAt: p.createdAt.toISOString(),
         updatedAt: p.updatedAt.toISOString(),
@@ -167,6 +189,11 @@ export async function hydrateStoreFromPostgres(
           changeReason: v.changeReason ?? 'Initial version',
           createdByAdminId: v.createdByAdminId ?? 'system',
           createdAt: v.createdAt.toISOString(),
+          additionalBiddingEnabled: v.additionalBiddingEnabled,
+          additionalBiddingAmountPaise: bigIntToSafePaise(v.additionalBiddingAmountPaise),
+          referralCommissionEnabled: v.referralCommissionEnabled,
+          referralCommissionRateBps: v.referralCommissionRateBps,
+          referralCutoffDay: v.referralCutoffDay,
           monthlySchedules: v.monthlySchedules.map((s) => ({
             monthNumber: s.monthNumber,
             installmentPaise: bigIntToSafePaise(s.installmentPaise),
@@ -179,9 +206,11 @@ export async function hydrateStoreFromPostgres(
         })),
       };
     });
-  } else {
-    // Persist initial catalog plans into empty PostgreSQL database
+  } else if (options.seedStarterPlansWhenEmpty && store.data.plans.length > 0) {
+    // Allowed ONLY in non-production dev/staging; production starts with ZERO sample plans.
     await persistPlansToPostgres(prisma, store.data.plans);
+  } else {
+    store.data.plans = [];
   }
 
   store.data.activationRequests = activationRequests.map((r) => ({
@@ -273,7 +302,14 @@ export async function hydrateStoreFromPostgres(
     commissionRateBps: c.commissionRateBps,
     commissionPaise: bigIntToSafePaise(c.commissionPaise),
     cutoffEligible: c.cutoffEligible,
+    cutoffDayApplied: c.cutoffDayApplied,
+    cutoffDateBasis:
+      c.cutoffDateBasis === 'SUBMISSION_DATE_IST'
+        ? 'SUBMISSION_DATE_IST'
+        : 'ADMIN_APPROVAL_DATE_IST',
     cutoffEvaluatedDateIst: c.cutoffEvaluatedDateIst,
+    paymentSubmittedAt: c.paymentSubmittedAt ? c.paymentSubmittedAt.toISOString() : null,
+    paymentApprovedAt: c.paymentApprovedAt ? c.paymentApprovedAt.toISOString() : null,
     adjustmentStatus: c.adjustmentStatus,
     approvalStatus: c.approvalStatus,
     calculatedAt: c.calculatedAt.toISOString(),
@@ -288,8 +324,37 @@ export async function hydrateStoreFromPostgres(
     commissionDeductionPaise: bigIntToSafePaise(a.commissionDeductionPaise),
     netAmountDuePaise: bigIntToSafePaise(a.netAmountDuePaise),
     surplusHeldPaise: bigIntToSafePaise(a.surplusHeldPaise),
+    carriedInPaise: bigIntToSafePaise(a.carriedInPaise),
+    carriedOutPaise: bigIntToSafePaise(a.carriedOutPaise),
     commissionIds: Array.isArray(a.commissionIdsJson) ? (a.commissionIdsJson as string[]) : [],
     updatedAt: a.updatedAt.toISOString(),
+  }));
+
+  store.data.commissionAllocations = commissionAllocations.map((ca) => ({
+    id: ca.id,
+    commissionLedgerId: ca.commissionLedgerId,
+    leaderAdjustmentId: ca.leaderAdjustmentId,
+    leaderMemberId: ca.leaderMemberId,
+    appliedPaise: bigIntToSafePaise(ca.appliedPaise),
+    idempotencyKey: ca.idempotencyKey,
+    appliedAt: ca.appliedAt.toISOString(),
+  }));
+
+  store.data.externalIdentities = externalIdentities.map((ext) => ({
+    id: ext.id,
+    userId: ext.userId,
+    provider: ext.provider,
+    externalMemberId: ext.externalMemberId,
+    linkStatus: ext.linkStatus,
+    linkedAt: ext.linkedAt.toISOString(),
+    revokedAt: ext.revokedAt ? ext.revokedAt.toISOString() : null,
+  }));
+
+  store.data.ssoConsumedNonces = ssoConsumedNonces.map((n) => ({
+    jti: n.jti,
+    provider: n.provider,
+    expiresAt: n.expiresAt.toISOString(),
+    consumedAt: n.consumedAt.toISOString(),
   }));
 
   store.data.seatAllocationRequests = allocationRequests.map((r) => ({
@@ -415,6 +480,11 @@ async function persistPlansToPostgres(
             cancellationAndDefaultRules: plan.cancellationAndDefaultRules,
             termsAndConditions: plan.termsAndConditions,
           },
+          additionalBiddingEnabled: plan.additionalBiddingEnabled ?? false,
+          additionalBiddingAmountPaise: paiseToBigInt(plan.additionalBiddingAmountPaise ?? 0),
+          referralCommissionEnabled: plan.referralCommissionEnabled ?? true,
+          referralCommissionRateBps: plan.referralCommissionRateBps ?? 200,
+          referralCutoffDay: plan.referralCutoffDay ?? 15,
           isIllustrativeDevCatalog: plan.isIllustrativeDevCatalog,
           status: plan.status,
         },
@@ -440,6 +510,11 @@ async function persistPlansToPostgres(
             cancellationAndDefaultRules: plan.cancellationAndDefaultRules,
             termsAndConditions: plan.termsAndConditions,
           },
+          additionalBiddingEnabled: plan.additionalBiddingEnabled ?? false,
+          additionalBiddingAmountPaise: paiseToBigInt(plan.additionalBiddingAmountPaise ?? 0),
+          referralCommissionEnabled: plan.referralCommissionEnabled ?? true,
+          referralCommissionRateBps: plan.referralCommissionRateBps ?? 200,
+          referralCutoffDay: plan.referralCutoffDay ?? 15,
           isIllustrativeDevCatalog: plan.isIllustrativeDevCatalog,
           status: plan.status,
         },
@@ -462,6 +537,16 @@ async function persistPlansToPostgres(
               totalPrizePaise: paiseToBigInt(totals.totalPrizeSchedulePaise),
               minInstallmentPaise: paiseToBigInt(totals.minInstallmentPaise),
               maxInstallmentPaise: paiseToBigInt(totals.maxInstallmentPaise),
+              additionalBiddingEnabled:
+                ver.additionalBiddingEnabled ?? plan.additionalBiddingEnabled ?? false,
+              additionalBiddingAmountPaise: paiseToBigInt(
+                ver.additionalBiddingAmountPaise ?? plan.additionalBiddingAmountPaise ?? 0,
+              ),
+              referralCommissionEnabled:
+                ver.referralCommissionEnabled ?? plan.referralCommissionEnabled ?? true,
+              referralCommissionRateBps:
+                ver.referralCommissionRateBps ?? plan.referralCommissionRateBps ?? 200,
+              referralCutoffDay: ver.referralCutoffDay ?? plan.referralCutoffDay ?? 15,
               monthlySchedules: {
                 create: ver.monthlySchedules.map((s) => ({
                   monthNumber: s.monthNumber,
@@ -503,6 +588,8 @@ export async function persistPaymentApprovalAcid(
     ledgerEntry: StoredPaymentLedger;
     commissionRecord: StoredCommissionLedger | null;
     leaderAdjustment: StoredLeaderAdjustment | null;
+    touchedAdjustments?: StoredLeaderAdjustment[];
+    newAllocations?: StoredCommissionAllocation[];
     auditLog: StoredAuditLog;
     notification: StoredNotification;
   },
@@ -553,7 +640,15 @@ export async function persistPaymentApprovalAcid(
             commissionRateBps: params.commissionRecord.commissionRateBps,
             commissionPaise: paiseToBigInt(params.commissionRecord.commissionPaise),
             cutoffEligible: params.commissionRecord.cutoffEligible,
+            cutoffDayApplied: params.commissionRecord.cutoffDayApplied ?? 15,
+            cutoffDateBasis: params.commissionRecord.cutoffDateBasis ?? 'ADMIN_APPROVAL_DATE_IST',
             cutoffEvaluatedDateIst: params.commissionRecord.cutoffEvaluatedDateIst,
+            paymentSubmittedAt: params.commissionRecord.paymentSubmittedAt
+              ? new Date(params.commissionRecord.paymentSubmittedAt)
+              : null,
+            paymentApprovedAt: params.commissionRecord.paymentApprovedAt
+              ? new Date(params.commissionRecord.paymentApprovedAt)
+              : null,
             adjustmentStatus: params.commissionRecord.adjustmentStatus,
             approvalStatus: params.commissionRecord.approvalStatus,
             calculatedAt: new Date(params.commissionRecord.calculatedAt),
@@ -561,39 +656,56 @@ export async function persistPaymentApprovalAcid(
         });
       }
 
-      if (params.leaderAdjustment) {
+      const adjustmentsToPersist =
+        params.touchedAdjustments && params.touchedAdjustments.length > 0
+          ? params.touchedAdjustments
+          : params.leaderAdjustment
+            ? [params.leaderAdjustment]
+            : [];
+
+      for (const adj of adjustmentsToPersist) {
         await tx.leaderInstallmentAdjustment.upsert({
           where: {
             leaderEnrollmentId_targetMonth: {
-              leaderEnrollmentId: params.leaderAdjustment.leaderEnrollmentId,
-              targetMonth: params.leaderAdjustment.targetMonth,
+              leaderEnrollmentId: adj.leaderEnrollmentId,
+              targetMonth: adj.targetMonth,
             },
           },
           update: {
-            originalInstallmentPaise: paiseToBigInt(
-              params.leaderAdjustment.originalInstallmentPaise,
-            ),
-            commissionDeductionPaise: paiseToBigInt(
-              params.leaderAdjustment.commissionDeductionPaise,
-            ),
-            netAmountDuePaise: paiseToBigInt(params.leaderAdjustment.netAmountDuePaise),
-            surplusHeldPaise: paiseToBigInt(params.leaderAdjustment.surplusHeldPaise),
-            commissionIdsJson: params.leaderAdjustment.commissionIds,
+            originalInstallmentPaise: paiseToBigInt(adj.originalInstallmentPaise),
+            commissionDeductionPaise: paiseToBigInt(adj.commissionDeductionPaise),
+            netAmountDuePaise: paiseToBigInt(adj.netAmountDuePaise),
+            surplusHeldPaise: paiseToBigInt(adj.surplusHeldPaise),
+            carriedInPaise: paiseToBigInt(adj.carriedInPaise ?? 0),
+            carriedOutPaise: paiseToBigInt(adj.carriedOutPaise ?? 0),
+            commissionIdsJson: adj.commissionIds,
           },
           create: {
-            id: params.leaderAdjustment.id,
-            leaderMemberId: params.leaderAdjustment.leaderMemberId,
-            leaderEnrollmentId: params.leaderAdjustment.leaderEnrollmentId,
-            targetMonth: params.leaderAdjustment.targetMonth,
-            originalInstallmentPaise: paiseToBigInt(
-              params.leaderAdjustment.originalInstallmentPaise,
-            ),
-            commissionDeductionPaise: paiseToBigInt(
-              params.leaderAdjustment.commissionDeductionPaise,
-            ),
-            netAmountDuePaise: paiseToBigInt(params.leaderAdjustment.netAmountDuePaise),
-            surplusHeldPaise: paiseToBigInt(params.leaderAdjustment.surplusHeldPaise),
-            commissionIdsJson: params.leaderAdjustment.commissionIds,
+            id: adj.id,
+            leaderMemberId: adj.leaderMemberId,
+            leaderEnrollmentId: adj.leaderEnrollmentId,
+            targetMonth: adj.targetMonth,
+            originalInstallmentPaise: paiseToBigInt(adj.originalInstallmentPaise),
+            commissionDeductionPaise: paiseToBigInt(adj.commissionDeductionPaise),
+            netAmountDuePaise: paiseToBigInt(adj.netAmountDuePaise),
+            surplusHeldPaise: paiseToBigInt(adj.surplusHeldPaise),
+            carriedInPaise: paiseToBigInt(adj.carriedInPaise ?? 0),
+            carriedOutPaise: paiseToBigInt(adj.carriedOutPaise ?? 0),
+            commissionIdsJson: adj.commissionIds,
+          },
+        });
+      }
+
+      for (const alloc of params.newAllocations ?? []) {
+        await tx.commissionAdjustmentAllocation.create({
+          data: {
+            id: alloc.id,
+            commissionLedgerId: alloc.commissionLedgerId,
+            leaderAdjustmentId: alloc.leaderAdjustmentId,
+            leaderMemberId: alloc.leaderMemberId,
+            appliedPaise: paiseToBigInt(alloc.appliedPaise),
+            idempotencyKey: alloc.idempotencyKey,
+            appliedAt: new Date(alloc.appliedAt),
           },
         });
       }
@@ -629,13 +741,43 @@ export async function persistPaymentApprovalAcid(
 }
 
 /**
- * Serialized relational PostgreSQL persistence for all entities.
- * Guarantees zero JSON file writes when PostgreSQL is active in Staging / Production.
+ * Cleans up expired sessions, expired/used password reset tokens, and expired SSO nonces.
+ */
+export async function cleanupExpiredSecurityRecords(prisma: PrismaClient): Promise<{
+  deletedSessions: number;
+  deletedResetTokens: number;
+  deletedSsoNonces: number;
+}> {
+  const now = new Date();
+  const [sessions, resets, nonces] = await Promise.all([
+    prisma.session.deleteMany({ where: { expiresAt: { lt: now } } }),
+    prisma.passwordResetToken.deleteMany({
+      where: { OR: [{ expiresAt: { lt: now } }, { usedAt: { not: null } }] },
+    }),
+    prisma.ssoConsumedNonce.deleteMany({ where: { expiresAt: { lt: now } } }),
+  ]);
+  return {
+    deletedSessions: sessions.count,
+    deletedResetTokens: resets.count,
+    deletedSsoNonces: nonces.count,
+  };
+}
+
+/**
+ * Serialized synchronous PostgreSQL persistence queue.
+ * - `flush(store)` awaits durable PostgreSQL commit and propagates DB errors to the caller.
+ * - Guarantees zero JSON file writes when PostgreSQL is active in Staging / Production.
  */
 export class PostgresSyncQueue {
   private chain: Promise<void> = Promise.resolve();
 
   constructor(private readonly prisma: PrismaClient) {}
+
+  public commit(store: ChitStore): Promise<void> {
+    const next = this.chain.then(() => this.syncAll(store));
+    this.chain = next.catch(() => {});
+    return next;
+  }
 
   public enqueue(store: ChitStore): Promise<void> {
     this.chain = this.chain
@@ -694,7 +836,7 @@ export class PostgresSyncQueue {
             townCity: m.townCity,
             bankAccountHolder: m.bankAccountHolder,
             bankName: m.bankName,
-            accountNumberEncrypted: m.accountNumberMasked,
+            accountNumberEncrypted: m.accountNumberEncrypted ?? m.accountNumberMasked,
             ifscCode: m.ifscCode,
             upiId: m.upiId,
             updatedAt: new Date(m.updatedAt),
@@ -707,7 +849,7 @@ export class PostgresSyncQueue {
             referralCode: m.referralCode,
             bankAccountHolder: m.bankAccountHolder,
             bankName: m.bankName,
-            accountNumberEncrypted: m.accountNumberMasked,
+            accountNumberEncrypted: m.accountNumberEncrypted ?? m.accountNumberMasked,
             ifscCode: m.ifscCode,
             upiId: m.upiId,
             createdAt: new Date(m.createdAt),
@@ -883,7 +1025,9 @@ export class PostgresSyncQueue {
       for (const c of store.data.commissionLedger) {
         await tx.referralCommissionLedger.upsert({
           where: { id: c.id },
-          update: {},
+          update: {
+            adjustmentStatus: c.adjustmentStatus,
+          },
           create: {
             id: c.id,
             paymentLedgerId: c.paymentLedgerId,
@@ -898,7 +1042,11 @@ export class PostgresSyncQueue {
             commissionRateBps: c.commissionRateBps,
             commissionPaise: paiseToBigInt(c.commissionPaise),
             cutoffEligible: c.cutoffEligible,
+            cutoffDayApplied: c.cutoffDayApplied ?? 15,
+            cutoffDateBasis: c.cutoffDateBasis ?? 'ADMIN_APPROVAL_DATE_IST',
             cutoffEvaluatedDateIst: c.cutoffEvaluatedDateIst,
+            paymentSubmittedAt: c.paymentSubmittedAt ? new Date(c.paymentSubmittedAt) : null,
+            paymentApprovedAt: c.paymentApprovedAt ? new Date(c.paymentApprovedAt) : null,
             adjustmentStatus: c.adjustmentStatus,
             approvalStatus: c.approvalStatus,
             calculatedAt: new Date(c.calculatedAt),
@@ -914,6 +1062,8 @@ export class PostgresSyncQueue {
             commissionDeductionPaise: paiseToBigInt(adj.commissionDeductionPaise),
             netAmountDuePaise: paiseToBigInt(adj.netAmountDuePaise),
             surplusHeldPaise: paiseToBigInt(adj.surplusHeldPaise),
+            carriedInPaise: paiseToBigInt(adj.carriedInPaise ?? 0),
+            carriedOutPaise: paiseToBigInt(adj.carriedOutPaise ?? 0),
             commissionIdsJson: adj.commissionIds,
           },
           create: {
@@ -925,7 +1075,57 @@ export class PostgresSyncQueue {
             commissionDeductionPaise: paiseToBigInt(adj.commissionDeductionPaise),
             netAmountDuePaise: paiseToBigInt(adj.netAmountDuePaise),
             surplusHeldPaise: paiseToBigInt(adj.surplusHeldPaise),
+            carriedInPaise: paiseToBigInt(adj.carriedInPaise ?? 0),
+            carriedOutPaise: paiseToBigInt(adj.carriedOutPaise ?? 0),
             commissionIdsJson: adj.commissionIds,
+          },
+        });
+      }
+
+      for (const alloc of store.data.commissionAllocations) {
+        await tx.commissionAdjustmentAllocation.upsert({
+          where: { id: alloc.id },
+          update: {},
+          create: {
+            id: alloc.id,
+            commissionLedgerId: alloc.commissionLedgerId,
+            leaderAdjustmentId: alloc.leaderAdjustmentId,
+            leaderMemberId: alloc.leaderMemberId,
+            appliedPaise: paiseToBigInt(alloc.appliedPaise),
+            idempotencyKey: alloc.idempotencyKey,
+            appliedAt: new Date(alloc.appliedAt),
+          },
+        });
+      }
+
+      for (const ext of store.data.externalIdentities) {
+        await tx.memberExternalIdentity.upsert({
+          where: { id: ext.id },
+          update: {
+            linkStatus: ext.linkStatus,
+            revokedAt: ext.revokedAt ? new Date(ext.revokedAt) : null,
+          },
+          create: {
+            id: ext.id,
+            userId: ext.userId,
+            provider: ext.provider,
+            externalMemberId: ext.externalMemberId,
+            linkStatus: ext.linkStatus,
+            linkedAt: new Date(ext.linkedAt),
+            revokedAt: ext.revokedAt ? new Date(ext.revokedAt) : null,
+          },
+        });
+      }
+
+      for (const nonce of store.data.ssoConsumedNonces) {
+        await tx.ssoConsumedNonce.upsert({
+          where: { jti: nonce.jti },
+          update: {},
+          create: {
+            jti: nonce.jti,
+            provider: nonce.provider,
+            expiresAt: new Date(nonce.expiresAt),
+            consumedAt: new Date(nonce.consumedAt),
           },
         });
       }
