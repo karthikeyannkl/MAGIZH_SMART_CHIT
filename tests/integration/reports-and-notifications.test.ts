@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Server } from 'node:http';
 import { createApp } from '../../server/src/app.js';
 import { loadEnv } from '../../server/src/config/env.js';
@@ -152,11 +152,15 @@ describe('Phase 9 — Reconciled Reports, CSV Export & Member/Admin Notification
     const storedSub1 = store.data.paymentSubmissions.find((s) => s.id === sub1Json.submission.id)!;
     storedSub1.submittedAt = '2026-12-10T06:00:00.000Z';
 
+    // Approve Month 1 on Dec 10 IST (within Cut-off Day 15 under ratified ADMIN_APPROVAL_DATE_IST rule)
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date('2026-12-10T06:00:00.000Z'));
     await fetch(`${baseUrl}/chit/api/v1/admin/payments/${sub1Json.submission.id}/approve`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
       body: JSON.stringify({ adminRemarks: 'Verified UTR' }),
     });
+    vi.useRealTimers();
 
     // Member B submits Month 2 payment (₹5,000) left PENDING to confirm Pending/Approved separation
     const fd2 = new FormData();

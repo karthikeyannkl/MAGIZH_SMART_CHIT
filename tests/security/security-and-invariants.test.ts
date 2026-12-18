@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Server } from 'node:http';
 import { createApp } from '../../server/src/app.js';
 import { loadEnv } from '../../server/src/config/env.js';
@@ -309,7 +309,9 @@ describe('Phase 10 — Security Audit, CSRF/Header Hardening, IDOR Isolation & F
   });
 
   it('verifies exact 15th IST cut-off second boundary, idempotency, rejected-payment zero commission, suspension revocation, and exact paise reconciliation', async () => {
-    // 1. Member B submits Month 1 payment at 2026-12-15 23:59:59 IST (18:29:59 UTC) -> ELIGIBLE (2% of ₹5,000 = ₹100)
+    // 1. Admin approves Month 1 payment at 2026-12-15 23:59:59 IST (18:29:59 UTC) -> ELIGIBLE (2% of ₹5,000 = ₹100)
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.setSystemTime(new Date('2026-12-15T18:29:59.000Z'));
     const fd1 = new FormData();
     fd1.append('enrollmentId', memberBEnrollmentId);
     fd1.append('installmentMonth', '1');
@@ -323,8 +325,6 @@ describe('Phase 10 — Security Audit, CSRF/Header Hardening, IDOR Isolation & F
       body: fd1,
     });
     const s1Id = ((await s1Res.json()) as { submission: { id: string } }).submission.id;
-    store.data.paymentSubmissions.find((s) => s.id === s1Id)!.submittedAt =
-      '2026-12-15T18:29:59.000Z';
 
     const appr1 = await fetch(`${baseUrl}/chit/api/v1/admin/payments/${s1Id}/approve`, {
       method: 'POST',
@@ -350,7 +350,8 @@ describe('Phase 10 — Security Audit, CSRF/Header Hardening, IDOR Isolation & F
     expect(c1.commissionRateBps).toBe(200);
     expect(c1.commissionPaise).toBe(rupeesToPaise(100));
 
-    // 2. Member B submits Month 2 payment at 2026-12-16 00:00:00 IST (18:30:00 UTC) -> POST-CUTOFF (0%)
+    // 2. Member B submits Month 2 on 14th IST, Admin approves at 2026-12-16 00:00:00 IST (18:30:00 UTC) -> POST-CUTOFF (0%)
+    vi.setSystemTime(new Date('2026-12-14T06:00:00.000Z'));
     const fd2 = new FormData();
     fd2.append('enrollmentId', memberBEnrollmentId);
     fd2.append('installmentMonth', '2');
@@ -364,14 +365,14 @@ describe('Phase 10 — Security Audit, CSRF/Header Hardening, IDOR Isolation & F
       body: fd2,
     });
     const s2Id = ((await s2Res.json()) as { submission: { id: string } }).submission.id;
-    store.data.paymentSubmissions.find((s) => s.id === s2Id)!.submittedAt =
-      '2026-12-15T18:30:00.000Z';
 
+    vi.setSystemTime(new Date('2026-12-15T18:30:00.000Z'));
     await fetch(`${baseUrl}/chit/api/v1/admin/payments/${s2Id}/approve`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: adminCookie },
       body: JSON.stringify({ adminRemarks: 'First second of 16th IST' }),
     });
+    vi.useRealTimers();
     const c2 = store.data.commissionLedger.find((c) => c.paymentSubmissionId === s2Id)!;
     expect(c2.cutoffEligible).toBe(false);
     expect(c2.commissionRateBps).toBe(0);

@@ -1,5 +1,6 @@
 import { Router, type Request, type Response } from 'express';
 import {
+  adminChangePasswordSchema,
   adminLoginSchema,
   changePasswordSchema,
   forgotPasswordSchema,
@@ -15,12 +16,13 @@ import { getPublishedPlanFromStore } from '../public/publicPlanCatalog.js';
 import { hashPassword, verifyPassword } from '../../security/password.js';
 import { generateOpaqueToken, generateRecordId, hashOpaqueToken } from '../../security/tokens.js';
 import { requireAdminAuth, requireMemberAuth } from '../../middleware/auth.js';
+import type { EmailService } from '../../services/emailService.js';
 
 function cookieOptions(env: AppEnv, maxAgeMs: number) {
   return {
     httpOnly: true,
-    secure: env.NODE_ENV === 'production' || env.NODE_ENV === 'staging',
-    sameSite: 'lax' as const,
+    secure: env.NODE_ENV === 'production' || env.NODE_ENV === 'staging' || env.COOKIE_SAME_SITE === 'none',
+    sameSite: env.COOKIE_SAME_SITE,
     path: `${env.APP_BASE_PATH.replace(/\/$/, '')}/api/v1`,
     maxAge: maxAgeMs,
   };
@@ -56,9 +58,14 @@ function buildMemberView(store: ChitStore, userId: string): AuthenticatedMemberV
       createdAt: r.createdAt,
     }));
 
+  const externalIdentity = store.data.externalIdentities.find(
+    (ext) => ext.userId === userId && ext.provider === 'MAGIZH_SHOPPING' && ext.linkStatus !== 'REVOKED',
+  );
+
   return {
     userId: user.id,
     memberCode: profile.memberCode,
+    externalShoppingMemberId: externalIdentity?.externalMemberId ?? null,
     referralCode: profile.referralCode,
     fullName: profile.fullName,
     mobile: user.mobile,
@@ -71,7 +78,10 @@ function buildMemberView(store: ChitStore, userId: string): AuthenticatedMemberV
   };
 }
 
-export function createPublicActivationRouter(store: ChitStore): Router {
+export function createPublicActivationRouter(
+  store: ChitStore,
+  emailService?: EmailService,
+): Router {
   const router = Router();
 
   /**
@@ -122,6 +132,27 @@ export function createPublicActivationRouter(store: ChitStore): Router {
         fieldErrors: { email: ['This email address is already registered.'] },
       });
       return;
+    }
+
+    // Prevent duplicate or conflicting external MAGIZH SHOPPING Member ID mappings
+    if (input.externalShoppingMemberId) {
+      const existingExt = store.data.externalIdentities.find(
+        (ext) =>
+          ext.provider === 'MAGIZH_SHOPPING' &&
+          ext.externalMemberId.toUpperCase() === input.externalShoppingMemberId &&
+          ext.linkStatus !== 'REVOKED',
+      );
+      if (existingExt) {
+        res.status(409).json({
+          error: 'DUPLICATE_EXTERNAL_MEMBER_ID',
+          message:
+            'This MAGIZH SHOPPING Member ID is already mapped to a MAGIZH SMART CHIT account. Please log in to add another plan.',
+          fieldErrors: {
+            externalShoppingMemberId: ['This MAGIZH SHOPPING Member ID is already linked.'],
+          },
+        });
+        return;
+      }
     }
 
     // Validate optional Referral ID strictly against ACTIVE referring members
@@ -197,11 +228,31 @@ export function createPublicActivationRouter(store: ChitStore): Router {
       createdAt: now,
     });
 
-    store.save();
+    if (input.externalShoppingMemberId) {
+      store.data.externalIdentities.push({
+        id: generateRecordId('ext'),
+        userId,
+        provider: 'MAGIZH_SHOPPING',
+        externalMemberId: input.externalShoppingMemberId,
+        linkStatus: 'PENDING_APPROVAL',
+        linkedAt: now,
+        revokedAt: null,
+      });
+    }
+
+    await store.commit();
+
+    if (emailService) {
+      void emailService.sendAdminAlert(
+        `New Plan Activation Request (${memberCode})`,
+        `Applicant ${input.fullName} (${input.mobile}) requested activation for "${plan.name}".`,
+      );
+    }
 
     res.status(201).json({
       requestId,
       memberCode,
+      externalShoppingMemberId: input.externalShoppingMemberId ?? null,
       accountStatus: 'PENDING',
       requestStatus: 'PENDING',
       planName: plan.name,
@@ -214,7 +265,11 @@ export function createPublicActivationRouter(store: ChitStore): Router {
   return router;
 }
 
-export function createAuthRouter(store: ChitStore, env: AppEnv): Router {
+export function createAuthRouter(
+  store: ChitStore,
+  env: AppEnv,
+  emailService?: EmailService,
+): Router {
   const router = Router();
 
   // ======================== MEMBER AUTH ========================
@@ -319,7 +374,7 @@ export function createAuthRouter(store: ChitStore, env: AppEnv): Router {
     res.status(200).json({ status: 'logged_out' });
   });
 
-  router.post('/member/forgot-password', (req: Request, res: Response) => {
+  router.post('/member/forgot-password', async (req: Request, res: Response) => {
     const parsed = forgotPasswordSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({
@@ -351,7 +406,16 @@ export function createAuthRouter(store: ChitStore, env: AppEnv): Router {
         usedAt: null,
         createdAt: now.toISOString(),
       });
-      store.save();
+      await store.commit();
+      if (emailService) {
+        const profile = store.data.memberProfiles.find((m) => m.userId === user.id);
+        void emailService.sendPasswordResetEmail({
+          to: user.email,
+          fullName: profile?.fullName ?? 'Member',
+          rawResetToken: rawToken,
+          expiresMinutes: 30,
+        });
+      }
       if (env.NODE_ENV === 'development' || env.NODE_ENV === 'test') {
         devResetToken = rawToken;
       }
@@ -522,6 +586,16 @@ export function createAuthRouter(store: ChitStore, env: AppEnv): Router {
       userAgent: req.get('user-agent') ?? null,
       createdAt: now.toISOString(),
     });
+    store.recordAuditLog({
+      adminUserId: user.id,
+      action: 'ADMIN_LOGIN_SUCCESS',
+      entityType: 'AdminSession',
+      entityId: user.id,
+      oldValues: null,
+      newValues: { roleName: adminProfile.roleName },
+      reason: 'Administrator authenticated via /auth/admin/login.',
+      ipAddress: req.ip ?? null,
+    });
     store.save();
 
     res.cookie(env.ADMIN_COOKIE_NAME, rawToken, cookieOptions(env, maxAgeMs));
@@ -549,6 +623,114 @@ export function createAuthRouter(store: ChitStore, env: AppEnv): Router {
     res.status(200).json({ admin: adminView });
   });
 
+  router.post(
+    '/admin/change-password',
+    requireAdminAuth(store, env),
+    async (req: Request, res: Response) => {
+      const parsed = adminChangePasswordSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          error: 'VALIDATION_ERROR',
+          message: 'Please provide your current password and a strong 12+ character new password.',
+          fieldErrors: parsed.error.flatten().fieldErrors,
+        });
+        return;
+      }
+
+      const user = store.data.users.find(
+        (u) => u.id === req.adminAuth!.userId && u.userType === 'ADMIN',
+      );
+      if (!user) {
+        res.status(404).json({ error: 'ADMIN_NOT_FOUND', message: 'Administrator account not found.' });
+        return;
+      }
+
+      const validCurrent = await verifyPassword(user.passwordHash, parsed.data.currentPassword);
+      if (!validCurrent) {
+        res.status(400).json({
+          error: 'WRONG_CURRENT_PASSWORD',
+          message: 'Current administrator password is incorrect.',
+          fieldErrors: { currentPassword: ['Current administrator password is incorrect.'] },
+        });
+        return;
+      }
+
+      const isoNow = new Date().toISOString();
+      user.passwordHash = await hashPassword(parsed.data.newPassword);
+      user.updatedAt = isoNow;
+
+      let revokedOtherSessions = 0;
+      for (const s of store.data.sessions) {
+        if (
+          s.userId === user.id &&
+          s.portalScope === 'ADMIN' &&
+          s.id !== req.adminAuth!.sessionId &&
+          s.revokedAt === null
+        ) {
+          s.revokedAt = isoNow;
+          revokedOtherSessions++;
+        }
+      }
+
+      store.recordAuditLog({
+        adminUserId: user.id,
+        action: 'ADMIN_PASSWORD_CHANGED',
+        entityType: 'AdminUser',
+        entityId: user.id,
+        oldValues: null,
+        newValues: { revokedOtherSessions },
+        reason: 'Administrator rotated account password and revoked other active sessions.',
+        ipAddress: req.ip ?? null,
+      });
+      store.save();
+
+      res.status(200).json({
+        status: 'admin_password_changed',
+        revokedOtherSessions,
+        message: 'Administrator password updated securely. Other active sessions have been signed out.',
+      });
+    },
+  );
+
+  router.post(
+    '/admin/revoke-all-sessions',
+    requireAdminAuth(store, env),
+    (req: Request, res: Response) => {
+      const isoNow = new Date().toISOString();
+      let revokedCount = 0;
+
+      for (const s of store.data.sessions) {
+        if (
+          s.userId === req.adminAuth!.userId &&
+          s.portalScope === 'ADMIN' &&
+          s.revokedAt === null
+        ) {
+          s.revokedAt = isoNow;
+          revokedCount++;
+        }
+      }
+
+      store.recordAuditLog({
+        adminUserId: req.adminAuth!.userId,
+        action: 'ADMIN_SESSIONS_REVOKED',
+        entityType: 'AdminSession',
+        entityId: req.adminAuth!.userId,
+        oldValues: null,
+        newValues: { revokedCount },
+        reason: 'Administrator revoked all active Admin Portal sessions.',
+        ipAddress: req.ip ?? null,
+      });
+      store.save();
+
+      res.clearCookie(env.ADMIN_COOKIE_NAME, cookieOptions(env, 0));
+      res.status(200).json({
+        status: 'sessions_revoked',
+        revokedCount,
+        message: `Revoked ${revokedCount} active administrator session(s). Please sign in again.`,
+      });
+    },
+  );
+
   router.post('/admin/logout', (req: Request, res: Response) => {
     const rawToken = req.cookies?.[env.ADMIN_COOKIE_NAME] as string | undefined;
     if (rawToken) {
@@ -558,6 +740,16 @@ export function createAuthRouter(store: ChitStore, env: AppEnv): Router {
       );
       if (session) {
         session.revokedAt = new Date().toISOString();
+        store.recordAuditLog({
+          adminUserId: session.userId,
+          action: 'ADMIN_LOGOUT',
+          entityType: 'AdminSession',
+          entityId: session.id,
+          oldValues: null,
+          newValues: { revokedAt: session.revokedAt },
+          reason: 'Administrator signed out.',
+          ipAddress: req.ip ?? null,
+        });
         store.save();
       }
     }

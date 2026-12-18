@@ -1,4 +1,5 @@
 import {
+  computeMemberEffectiveInstallmentPaise,
   computeScheduleTotals,
   formatINRFromPaise,
   rupeesToPaise,
@@ -15,6 +16,11 @@ export interface StoredPlanVersion {
   changeReason: string;
   createdByAdminId: string;
   createdAt: string;
+  additionalBiddingEnabled?: boolean;
+  additionalBiddingAmountPaise?: number;
+  referralCommissionEnabled?: boolean;
+  referralCommissionRateBps?: number;
+  referralCutoffDay?: number;
   monthlySchedules: PublicMonthlyScheduleRow[];
 }
 
@@ -39,6 +45,11 @@ export interface StoredChitPlan {
   prizeEligibility: string[];
   cancellationAndDefaultRules: string[];
   termsAndConditions: string[];
+  additionalBiddingEnabled: boolean;
+  additionalBiddingAmountPaise: number;
+  referralCommissionEnabled: boolean;
+  referralCommissionRateBps: number;
+  referralCutoffDay: number;
   isIllustrativeDevCatalog: boolean;
   createdAt: string;
   updatedAt: string;
@@ -115,6 +126,11 @@ export function createStarterPlans(): StoredChitPlan[] {
         'One approved Member Account may enroll in multiple plans independently without creating duplicate accounts.',
         'All financial records are maintained in immutable server-side ledgers with audit history.',
       ],
+      additionalBiddingEnabled: false,
+      additionalBiddingAmountPaise: 0,
+      referralCommissionEnabled: true,
+      referralCommissionRateBps: 200,
+      referralCutoffDay: 15,
       isIllustrativeDevCatalog: true,
       createdAt: now,
       updatedAt: now,
@@ -181,6 +197,11 @@ export function createStarterPlans(): StoredChitPlan[] {
         'Payment verification requires manual UPI transfer followed by authentic screenshot and UTR review by Admin.',
         'Schedule edits after enrollment are versioned and audited without altering existing locked obligations silently.',
       ],
+      additionalBiddingEnabled: false,
+      additionalBiddingAmountPaise: 0,
+      referralCommissionEnabled: true,
+      referralCommissionRateBps: 200,
+      referralCutoffDay: 15,
       isIllustrativeDevCatalog: true,
       createdAt: now,
       updatedAt: now,
@@ -248,6 +269,11 @@ export function createStarterPlans(): StoredChitPlan[] {
         'All figures shown are from the Admin-configured plan version; no unapproved benefits are promised.',
         'Member login is enabled only after Admin approval of the activation request.',
       ],
+      additionalBiddingEnabled: false,
+      additionalBiddingAmountPaise: 0,
+      referralCommissionEnabled: true,
+      referralCommissionRateBps: 200,
+      referralCutoffDay: 15,
       isIllustrativeDevCatalog: true,
       createdAt: now,
       updatedAt: now,
@@ -295,6 +321,11 @@ export function createStarterPlans(): StoredChitPlan[] {
       prizeEligibility: [],
       cancellationAndDefaultRules: [],
       termsAndConditions: ['Draft internal record.'],
+      additionalBiddingEnabled: false,
+      additionalBiddingAmountPaise: 0,
+      referralCommissionEnabled: false,
+      referralCommissionRateBps: 200,
+      referralCutoffDay: 15,
       isIllustrativeDevCatalog: true,
       createdAt: now,
       updatedAt: now,
@@ -369,6 +400,11 @@ export function toAdminPlanView(plan: StoredChitPlan, enrolledCount: number): Ad
     prizeEligibility: plan.prizeEligibility,
     cancellationAndDefaultRules: plan.cancellationAndDefaultRules,
     termsAndConditions: plan.termsAndConditions,
+    additionalBiddingEnabled: plan.additionalBiddingEnabled ?? false,
+    additionalBiddingAmountPaise: plan.additionalBiddingAmountPaise ?? 0,
+    referralCommissionEnabled: plan.referralCommissionEnabled ?? true,
+    referralCommissionRateBps: plan.referralCommissionRateBps ?? 200,
+    referralCutoffDay: plan.referralCutoffDay ?? 15,
     isIllustrativeDevCatalog: plan.isIllustrativeDevCatalog,
     createdAt: plan.createdAt,
     updatedAt: plan.updatedAt,
@@ -493,4 +529,82 @@ export function getLockedPlanDetailForEnrollment(
   const match = plans.find((p) => p.id === planIdOrSlug || p.slug === planIdOrSlug);
   if (!match) return null;
   return toPublicPlanDetail(match, lockedVersionNumber);
+}
+
+export interface LockedPlanPolicyConfig {
+  additionalBiddingEnabled: boolean;
+  additionalBiddingAmountPaise: number;
+  referralCommissionEnabled: boolean;
+  referralCommissionRateBps: number;
+  referralCutoffDay: number;
+}
+
+/**
+ * Resolves the locked per-plan Additional Bidding & Referral Commission settings
+ * for an existing enrollment's locked plan version.
+ */
+export function getLockedPlanPolicyForEnrollment(
+  plans: StoredChitPlan[],
+  planIdOrSlug: string,
+  lockedVersionNumber: number,
+): LockedPlanPolicyConfig {
+  const plan = plans.find((p) => p.id === planIdOrSlug || p.slug === planIdOrSlug);
+  if (!plan) {
+    return {
+      additionalBiddingEnabled: false,
+      additionalBiddingAmountPaise: 0,
+      referralCommissionEnabled: true,
+      referralCommissionRateBps: 200,
+      referralCutoffDay: 15,
+    };
+  }
+  const version = getPlanVersion(plan, lockedVersionNumber);
+  return {
+    additionalBiddingEnabled: version.additionalBiddingEnabled ?? plan.additionalBiddingEnabled ?? false,
+    additionalBiddingAmountPaise:
+      version.additionalBiddingAmountPaise ?? plan.additionalBiddingAmountPaise ?? 0,
+    referralCommissionEnabled:
+      version.referralCommissionEnabled ?? plan.referralCommissionEnabled ?? true,
+    referralCommissionRateBps:
+      version.referralCommissionRateBps ?? plan.referralCommissionRateBps ?? 200,
+    referralCutoffDay: version.referralCutoffDay ?? plan.referralCutoffDay ?? 15,
+  };
+}
+
+/**
+ * Computes effective monthly schedules for a specific member enrollment.
+ * STRICT MEMBER DISPLAY RULE:
+ * - When Additional Bidding is ON and this specific member received a prize in `memberAllocatedMonth`,
+ *   adds `additionalBiddingAmountPaise` starting strictly from `monthNumber > memberAllocatedMonth`.
+ * - Returns ONLY the single combined `installmentPaise` per month (never exposing a separate line item).
+ * - Other members in the same plan (`memberAllocatedMonth === null`) remain completely unchanged.
+ */
+export function buildEffectiveSchedulesForEnrollment(params: {
+  plans: StoredChitPlan[];
+  planId: string;
+  planVersionNumber: number;
+  memberAllocatedMonth: number | null;
+}): PublicMonthlyScheduleRow[] {
+  const detail = getLockedPlanDetailForEnrollment(
+    params.plans,
+    params.planId,
+    params.planVersionNumber,
+  );
+  if (!detail) return [];
+  const policy = getLockedPlanPolicyForEnrollment(
+    params.plans,
+    params.planId,
+    params.planVersionNumber,
+  );
+
+  return detail.monthlySchedules.map((row) => ({
+    ...row,
+    installmentPaise: computeMemberEffectiveInstallmentPaise({
+      regularInstallmentPaise: row.installmentPaise,
+      monthNumber: row.monthNumber,
+      additionalBiddingEnabled: policy.additionalBiddingEnabled,
+      additionalBiddingAmountPaise: policy.additionalBiddingAmountPaise,
+      memberAllocatedMonth: params.memberAllocatedMonth,
+    }),
+  }));
 }

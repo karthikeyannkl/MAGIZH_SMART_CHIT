@@ -1,5 +1,7 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
+import type { PrismaClient } from '@prisma/client';
 import multer from 'multer';
+import { persistPaymentApprovalAcid } from '../../db/prismaPersistence.js';
 import {
   adminApprovePaymentSchema,
   adminRejectPaymentSchema,
@@ -15,11 +17,15 @@ import {
   MAX_PROOF_BYTES,
   type ProofStorage,
 } from '../../storage/proofStorage.js';
-import { getLockedPlanDetailForEnrollment } from '../public/publicPlanCatalog.js';
 import {
+  buildEffectiveSchedulesForEnrollment,
+} from '../public/publicPlanCatalog.js';
+import {
+  getEnrollmentAllocatedMonth,
   getLeaderAdjustmentForEnrollmentMonth,
   processCommissionForApprovedPayment,
 } from '../referrals/commissionEngine.js';
+import type { EmailService } from '../../services/emailService.js';
 import { DEFAULT_COMMISSION_POLICY } from '../../config/commissionPolicy.js';
 import { generateRecordId } from '../../security/tokens.js';
 import type { CommissionPolicySnapshot } from '@magizh/shared';
@@ -56,6 +62,7 @@ export function createMemberPaymentsRouter(
   store: ChitStore,
   proofStorage: ProofStorage,
   env: AppEnv,
+  emailService?: EmailService,
 ): Router {
   const router = Router();
   router.use(requireMemberAuth(store, env));
@@ -82,24 +89,26 @@ export function createMemberPaymentsRouter(
 
     const plan = store.data.plans.find((p) => p.id === enrollment.planId);
     const upiId = plan?.upiId ?? store.data.settings.defaultUpiId;
-    const lockedPlan = getLockedPlanDetailForEnrollment(
-      store.data.plans,
-      enrollment.planId,
-      enrollment.planVersionNumber,
-    );
+    const allocatedMonth = getEnrollmentAllocatedMonth(store, enrollment.id);
+    const effectiveSchedules = buildEffectiveSchedulesForEnrollment({
+      plans: store.data.plans,
+      planId: enrollment.planId,
+      planVersionNumber: enrollment.planVersionNumber,
+      memberAllocatedMonth: allocatedMonth,
+    });
     const paidMonths = new Set(
       store.data.paymentLedger
         .filter((l) => l.enrollmentId === enrollment.id)
         .map((l) => l.installmentMonth),
     );
     const nextRow =
-      lockedPlan?.monthlySchedules.find((s) => !paidMonths.has(s.monthNumber)) ??
-      lockedPlan?.monthlySchedules[lockedPlan.monthlySchedules.length - 1];
+      effectiveSchedules.find((s) => !paidMonths.has(s.monthNumber)) ??
+      effectiveSchedules[effectiveSchedules.length - 1];
     const targetMonth = nextRow?.monthNumber ?? 1;
     const originalInstallmentPaise = nextRow?.installmentPaise ?? 0;
     const adj = getLeaderAdjustmentForEnrollmentMonth(store, enrollment.id, targetMonth);
     const commissionDeductionPaise = adj?.commissionDeductionPaise ?? 0;
-    const netAmountDuePaise = adj ? adj.netAmountDuePaise : originalInstallmentPaise;
+    const netAmountDuePaise = Math.max(0, originalInstallmentPaise - commissionDeductionPaise);
 
     res.status(200).json({
       upiContext: {
@@ -124,7 +133,7 @@ export function createMemberPaymentsRouter(
   router.post(
     '/payments/submissions',
     handleProofUploadMiddleware,
-    (req: Request, res: Response) => {
+    async (req: Request, res: Response) => {
       const memberId = req.memberAuth!.userId;
       const parsed = memberPaymentSubmissionSchema.safeParse(req.body);
       if (!parsed.success) {
@@ -228,7 +237,13 @@ export function createMemberPaymentsRouter(
       };
 
       store.data.paymentSubmissions.push(submission);
-      store.save();
+      await store.commit();
+      if (emailService) {
+        void emailService.sendAdminAlert(
+          `New Payment Proof Pending Review (UTR ${submission.utrNumber})`,
+          `Plan: ${submission.planName}, Month ${submission.installmentMonth}, Amount: ₹${(submission.submittedAmountPaise / 100).toLocaleString('en-IN')}.`,
+        );
+      }
 
       res.status(201).json({
         submission: {
@@ -286,6 +301,8 @@ export function createAdminPaymentsRouter(
   proofStorage: ProofStorage,
   env: AppEnv,
   commissionPolicy: CommissionPolicySnapshot = DEFAULT_COMMISSION_POLICY,
+  prisma?: PrismaClient,
+  emailService?: EmailService,
 ): Router {
   const router = Router();
   router.use(requireAdminAuth(store, env, 'payments.verify'));
@@ -304,14 +321,15 @@ export function createAdminPaymentsRouter(
         const user = store.data.users.find((u) => u.id === s.memberId);
         const profile = store.data.memberProfiles.find((m) => m.userId === s.memberId);
         const enrollment = store.data.enrollments.find((e) => e.id === s.enrollmentId);
-        const lockedPlan = enrollment
-          ? getLockedPlanDetailForEnrollment(
-              store.data.plans,
-              enrollment.planId,
-              enrollment.planVersionNumber,
-            )
-          : null;
-        const scheduleRow = lockedPlan?.monthlySchedules.find(
+        const effectiveSchedules = enrollment
+          ? buildEffectiveSchedulesForEnrollment({
+              plans: store.data.plans,
+              planId: enrollment.planId,
+              planVersionNumber: enrollment.planVersionNumber,
+              memberAllocatedMonth: getEnrollmentAllocatedMonth(store, enrollment.id),
+            })
+          : [];
+        const scheduleRow = effectiveSchedules.find(
           (r) => r.monthNumber === s.installmentMonth,
         );
 
@@ -383,7 +401,7 @@ export function createAdminPaymentsRouter(
    * 4. Records immutable AdminAuditLog + notifies Member
    * Duplicate approvals NEVER create a second ledger row.
    */
-  router.post('/payments/:id/approve', (req: Request, res: Response) => {
+  router.post('/payments/:id/approve', async (req: Request, res: Response) => {
     const rawId = req.params.id;
     const id = Array.isArray(rawId) ? rawId[0] : rawId;
     const parsed = adminApprovePaymentSchema.safeParse(req.body ?? {});
@@ -480,7 +498,7 @@ export function createAdminPaymentsRouter(
       commissionPolicy,
     );
 
-    store.recordAuditLog({
+    const auditLog = store.recordAuditLog({
       adminUserId: req.adminAuth!.userId,
       action: 'PAYMENT_APPROVED',
       entityType: 'PaymentSubmission',
@@ -500,14 +518,97 @@ export function createAdminPaymentsRouter(
       ipAddress: req.ip ?? null,
     });
 
-    store.addNotification({
+    const notification = store.addNotification({
       userId: submission.memberId,
       category: 'PAYMENT',
       title: 'Payment Verified & Credited',
       body: `Your Month ${submission.installmentMonth} payment (UTR ${submission.utrNumber}) for ${submission.planName} has been approved and credited to your ledger.`,
     });
 
-    store.save();
+    if (prisma) {
+      try {
+        await persistPaymentApprovalAcid(prisma, {
+          submission,
+          ledgerEntry,
+          commissionRecord: commissionOutcome.commissionRecord,
+          leaderAdjustment: commissionOutcome.leaderAdjustment,
+          touchedAdjustments: commissionOutcome.touchedAdjustments,
+          newAllocations: commissionOutcome.newAllocations,
+          auditLog,
+          notification,
+        });
+      } catch (err) {
+        // Roll back in-memory state cleanly if PostgreSQL Serializable transaction fails
+        submission.status = 'PENDING';
+        submission.approvedAmountPaise = null;
+        submission.adminRemarks = null;
+        submission.reviewedByAdminId = null;
+        submission.reviewedAt = null;
+        store.data.paymentLedger = store.data.paymentLedger.filter((l) => l.id !== ledgerEntry.id);
+        if (commissionOutcome.commissionRecord) {
+          store.data.commissionLedger = store.data.commissionLedger.filter(
+            (c) => c.id !== commissionOutcome.commissionRecord!.id,
+          );
+        }
+        if (commissionOutcome.newAllocations.length > 0) {
+          const rollbackAllocIds = new Set(commissionOutcome.newAllocations.map((a) => a.id));
+          store.data.commissionAllocations = store.data.commissionAllocations.filter(
+            (a) => !rollbackAllocIds.has(a.id),
+          );
+        }
+        store.data.auditLogs = store.data.auditLogs.filter((a) => a.id !== auditLog.id);
+        store.data.notifications = store.data.notifications.filter((n) => n.id !== notification.id);
+        res.status(500).json({
+          error: 'PAYMENT_TRANSACTION_FAILED',
+          message:
+            env.NODE_ENV === 'production'
+              ? 'Payment approval transaction could not be committed.'
+              : err instanceof Error
+                ? err.message
+                : 'Database transaction failed.',
+        });
+        return;
+      }
+    } else {
+      await store.commit();
+    }
+
+    if (emailService) {
+      const payingUser = store.data.users.find((u) => u.id === submission.memberId);
+      const payingProfile = store.data.memberProfiles.find((m) => m.userId === submission.memberId);
+      if (payingUser && payingProfile) {
+        void emailService.sendPaymentDecisionEmail({
+          to: payingUser.email,
+          fullName: payingProfile.fullName,
+          planName: submission.planName,
+          installmentMonth: submission.installmentMonth,
+          utrNumber: submission.utrNumber,
+          approved: true,
+          approvedAmountPaise,
+        });
+      }
+      if (commissionOutcome.commissionRecord && commissionOutcome.commissionRecord.commissionPaise > 0) {
+        const refUser = store.data.users.find(
+          (u) => u.id === commissionOutcome.commissionRecord!.referringMemberId,
+        );
+        const refProfile = store.data.memberProfiles.find(
+          (m) => m.userId === commissionOutcome.commissionRecord!.referringMemberId,
+        );
+        if (refUser && refProfile) {
+          const appliedNow = commissionOutcome.newAllocations.reduce(
+            (acc, a) => acc + a.appliedPaise,
+            0,
+          );
+          void emailService.sendCommissionCreditedEmail({
+            to: refUser.email,
+            fullName: refProfile.fullName,
+            commissionPaise: commissionOutcome.commissionRecord.commissionPaise,
+            appliedDeductionPaise: appliedNow,
+            carriedForwardBalancePaise: commissionOutcome.carriedForwardBalancePaise,
+          });
+        }
+      }
+    }
 
     res.status(200).json({
       status: 'APPROVED',
@@ -515,6 +616,8 @@ export function createAdminPaymentsRouter(
       ledgerEntry,
       commissionRecord: commissionOutcome.commissionRecord,
       leaderAdjustment: commissionOutcome.leaderAdjustment,
+      touchedAdjustments: commissionOutcome.touchedAdjustments,
+      carriedForwardBalancePaise: commissionOutcome.carriedForwardBalancePaise,
       message: `Payment ${submission.utrNumber} approved and immutable ledger entry (${ledgerEntry.id}) created.`,
     });
   });
@@ -523,7 +626,7 @@ export function createAdminPaymentsRouter(
    * POST /chit/api/v1/admin/payments/:id/reject
    * Rejects a pending payment with mandatory remarks. Creates ZERO ledger or commission entries.
    */
-  router.post('/payments/:id/reject', (req: Request, res: Response) => {
+  router.post('/payments/:id/reject', async (req: Request, res: Response) => {
     const rawId = req.params.id;
     const id = Array.isArray(rawId) ? rawId[0] : rawId;
     const parsed = adminRejectPaymentSchema.safeParse(req.body ?? {});
@@ -575,7 +678,23 @@ export function createAdminPaymentsRouter(
       body: `Your Month ${submission.installmentMonth} submission (UTR ${submission.utrNumber}) was rejected: ${parsed.data.adminRemarks}`,
     });
 
-    store.save();
+    await store.commit();
+
+    if (emailService) {
+      const payingUser = store.data.users.find((u) => u.id === submission.memberId);
+      const payingProfile = store.data.memberProfiles.find((m) => m.userId === submission.memberId);
+      if (payingUser && payingProfile) {
+        void emailService.sendPaymentDecisionEmail({
+          to: payingUser.email,
+          fullName: payingProfile.fullName,
+          planName: submission.planName,
+          installmentMonth: submission.installmentMonth,
+          utrNumber: submission.utrNumber,
+          approved: false,
+          adminRemarks: parsed.data.adminRemarks,
+        });
+      }
+    }
 
     res.status(200).json({
       status: 'REJECTED',

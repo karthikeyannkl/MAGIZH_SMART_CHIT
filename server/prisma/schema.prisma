@@ -1,5 +1,5 @@
 // ==============================================================================
-// MAGIZH SMART CHIT — Independent PostgreSQL Schema (Phase 1 Foundation)
+// MAGIZH SMART CHIT — Independent PostgreSQL Schema (Reconciled for Staging/Prod)
 // Strictly isolated from Magizh Shopping / B5.
 // All monetary columns use integer paise (BigInt) for exact arithmetic.
 // ==============================================================================
@@ -56,25 +56,41 @@ enum PaymentLedgerEntryType {
   REVERSAL
 }
 
-// Note: No surplus carry-forward or withdrawal state is assumed pending Q3-Open confirmation.
 enum CommissionAdjustmentStatus {
   PENDING
   APPLIED_TO_SAME_MONTH_INSTALLMENT
+  CARRIED_FORWARD
   ON_HOLD_PENDING_POLICY
 }
 
+enum ExternalIdentityProvider {
+  MAGIZH_SHOPPING
+}
+
+enum ExternalLinkStatus {
+  PENDING_APPROVAL
+  VERIFIED
+  REVOKED
+}
+
+enum SupportTicketStatus {
+  OPEN
+  RESOLVED
+}
+
 model User {
-  id            String        @id @default(cuid())
-  mobile        String        @unique
-  email         String        @unique
-  passwordHash  String        @map("password_hash")
-  userType      UserType      @map("user_type")
-  status        AccountStatus @default(PENDING)
-  createdAt     DateTime      @default(now()) @map("created_at")
-  updatedAt     DateTime      @updatedAt @map("updated_at")
+  id           String        @id @default(cuid())
+  mobile       String        @unique
+  email        String        @unique
+  passwordHash String        @map("password_hash")
+  userType     UserType      @map("user_type")
+  status       AccountStatus @default(PENDING)
+  createdAt    DateTime      @default(now()) @map("created_at")
+  updatedAt    DateTime      @updatedAt @map("updated_at")
 
   memberProfile       MemberProfile?
   adminUser           AdminUser?
+  externalIdentities  MemberExternalIdentity[]
   sessions            Session[]
   passwordResetTokens PasswordResetToken[]
   notifications       Notification[]
@@ -98,16 +114,18 @@ model MemberProfile {
   createdAt              DateTime @default(now()) @map("created_at")
   updatedAt              DateTime @updatedAt @map("updated_at")
 
-  user                    User                     @relation(fields: [userId], references: [id], onDelete: Restrict)
-  activationRequests      PlanActivationRequest[]
-  enrollments             MemberPlanEnrollment[]
-  paymentSubmissions      PaymentSubmission[]
-  paymentLedgerEntries    PaymentLedger[]
-  referredBy              ReferralRelationship?    @relation("ReferredMember")
-  directReferrals         ReferralRelationship[]   @relation("ReferrerMember")
-  commissionsGenerated    ReferralCommissionLedger[] @relation("PayingMemberCommissions")
-  commissionsEarned       ReferralCommissionLedger[] @relation("ReferringMemberCommissions")
-  leaderAdjustments       LeaderInstallmentAdjustment[]
+  user                 User                          @relation(fields: [userId], references: [id], onDelete: Restrict)
+  activationRequests   PlanActivationRequest[]
+  enrollments          MemberPlanEnrollment[]
+  paymentSubmissions   PaymentSubmission[]
+  paymentLedgerEntries PaymentLedger[]
+  referredBy           ReferralRelationship?         @relation("ReferredMember")
+  directReferrals      ReferralRelationship[]        @relation("ReferrerMember")
+  commissionsGenerated ReferralCommissionLedger[]      @relation("PayingMemberCommissions")
+  commissionsEarned    ReferralCommissionLedger[]      @relation("ReferringMemberCommissions")
+  leaderAdjustments    LeaderInstallmentAdjustment[]
+  commissionAllocs     CommissionAdjustmentAllocation[]
+  supportTickets       SupportTicket[]
 
   @@map("member_profiles")
 }
@@ -115,7 +133,7 @@ model MemberProfile {
 model Role {
   id          String   @id @default(cuid())
   name        String   @unique
-  permissions String[] // Granular permission keys e.g. plans.write, payments.approve
+  permissions String[] // Granular permission keys e.g. plans.write, payments.verify
   createdAt   DateTime @default(now()) @map("created_at")
 
   adminUsers AdminUser[]
@@ -124,22 +142,23 @@ model Role {
 }
 
 model AdminUser {
-  userId    String   @id @map("user_id")
-  fullName  String   @map("full_name")
-  roleId    String   @map("role_id")
-  createdAt DateTime @default(now()) @map("created_at")
-  updatedAt DateTime @updatedAt @map("updated_at")
+  userId            String    @id @map("user_id")
+  fullName          String    @map("full_name")
+  roleId            String    @map("role_id")
+  passwordUpdatedAt DateTime? @map("password_updated_at")
+  createdAt         DateTime  @default(now()) @map("created_at")
+  updatedAt         DateTime  @updatedAt @map("updated_at")
 
-  user                     User                     @relation(fields: [userId], references: [id], onDelete: Restrict)
-  role                     Role                     @relation(fields: [roleId], references: [id], onDelete: Restrict)
-  createdPlanVersions      PlanVersion[]
-  reviewedActivationReqs   PlanActivationRequest[]
-  activatedEnrollments     MemberPlanEnrollment[]
-  reviewedPayments         PaymentSubmission[]
-  approvedLedgerEntries    PaymentLedger[]
-  reviewedAllocations      SeatAllocationRequest[]
-  allocatedSeatRecords     SeatAllocationRecord[]
-  auditLogs                AdminAuditLog[]
+  user                   User                    @relation(fields: [userId], references: [id], onDelete: Restrict)
+  role                   Role                    @relation(fields: [roleId], references: [id], onDelete: Restrict)
+  createdPlanVersions    PlanVersion[]
+  reviewedActivationReqs PlanActivationRequest[]
+  activatedEnrollments   MemberPlanEnrollment[]
+  reviewedPayments       PaymentSubmission[]
+  approvedLedgerEntries  PaymentLedger[]
+  reviewedAllocations    SeatAllocationRequest[]
+  allocatedSeatRecords   SeatAllocationRecord[]
+  auditLogs              AdminAuditLog[]
 
   @@map("admin_users")
 }
@@ -158,6 +177,7 @@ model Session {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, portalScope])
+  @@index([userId, revokedAt])
   @@map("sessions")
 }
 
@@ -175,22 +195,34 @@ model PasswordResetToken {
 }
 
 model ChitPlan {
-  id              String     @id @default(cuid())
-  planCode        String     @unique @map("plan_code")
-  slug            String     @unique
-  name            String
-  category        String
-  description     String
-  durationMonths  Int        @map("duration_months")
-  maxSeats        Int        @map("max_seats")
-  startDate       DateTime   @map("start_date")
-  endDate         DateTime   @map("end_date")
-  upiId           String     @map("upi_id")
-  termsMarkdown   String     @map("terms_markdown")
-  status          PlanStatus @default(DRAFT)
-  activeVersionId String?    @unique @map("active_version_id")
-  createdAt       DateTime   @default(now()) @map("created_at")
-  updatedAt       DateTime   @updatedAt @map("updated_at")
+  id                        String     @id @default(cuid())
+  planCode                  String     @unique @map("plan_code")
+  slug                      String     @unique
+  name                      String
+  category                  String
+  shortDescription          String     @default("") @map("short_description")
+  description               String
+  durationMonths            Int        @map("duration_months")
+  maxSeats                  Int        @map("max_seats")
+  startDateLabel            String     @default("") @map("start_date_label")
+  endDateLabel              String     @default("") @map("end_date_label")
+  startDate                 DateTime?  @map("start_date")
+  endDate                   DateTime?  @map("end_date")
+  upiId                     String     @map("upi_id")
+  applicableFees               String     @default("") @map("applicable_fees")
+  paymentDeadlines             String     @default("") @map("payment_deadlines")
+  termsMarkdown                String     @default("") @map("terms_markdown")
+  rulesMetadataJson            Json?      @map("rules_metadata_json")
+  additionalBiddingEnabled     Boolean    @default(false) @map("additional_bidding_enabled")
+  additionalBiddingAmountPaise BigInt     @default(0) @map("additional_bidding_amount_paise")
+  referralCommissionEnabled    Boolean    @default(true) @map("referral_commission_enabled")
+  referralCommissionRateBps    Int        @default(200) @map("referral_commission_rate_bps")
+  referralCutoffDay            Int        @default(15) @map("referral_cutoff_day")
+  isIllustrativeDevCatalog     Boolean    @default(false) @map("is_illustrative_dev_catalog")
+  status                       PlanStatus @default(DRAFT)
+  activeVersionId           String?    @unique @map("active_version_id")
+  createdAt                 DateTime   @default(now()) @map("created_at")
+  updatedAt                 DateTime   @updatedAt @map("updated_at")
 
   versions           PlanVersion[]              @relation("PlanVersions")
   activeVersion      PlanVersion?               @relation("ActivePlanVersion", fields: [activeVersionId], references: [id], onDelete: SetNull)
@@ -198,26 +230,32 @@ model ChitPlan {
   enrollments        MemberPlanEnrollment[]
   paymentLedgers     PaymentLedger[]
   commissionLedgers  ReferralCommissionLedger[]
+  allocationRecords  SeatAllocationRecord[]
 
   @@map("chit_plans")
 }
 
 model PlanVersion {
-  id                      String   @id @default(cuid())
-  planId                  String   @map("plan_id")
-  versionNumber           Int      @map("version_number")
-  changeReason            String?  @map("change_reason")
-  createdByAdminId        String   @map("created_by_admin_id")
-  effectiveFrom           DateTime @default(now()) @map("effective_from")
-  totalInstallmentPaise   BigInt   @map("total_installment_paise")
-  totalPrizePaise         BigInt   @map("total_prize_paise")
-  minInstallmentPaise     BigInt   @map("min_installment_paise")
-  maxInstallmentPaise     BigInt   @map("max_installment_paise")
-  createdAt               DateTime @default(now()) @map("created_at")
+  id                    String   @id @default(cuid())
+  planId                String   @map("plan_id")
+  versionNumber         Int      @map("version_number")
+  changeReason          String?  @map("change_reason")
+  createdByAdminId      String?  @map("created_by_admin_id")
+  effectiveFrom         DateTime @default(now()) @map("effective_from")
+  totalInstallmentPaise        BigInt   @map("total_installment_paise")
+  totalPrizePaise              BigInt   @map("total_prize_paise")
+  minInstallmentPaise          BigInt   @map("min_installment_paise")
+  maxInstallmentPaise          BigInt   @map("max_installment_paise")
+  additionalBiddingEnabled     Boolean  @default(false) @map("additional_bidding_enabled")
+  additionalBiddingAmountPaise BigInt   @default(0) @map("additional_bidding_amount_paise")
+  referralCommissionEnabled    Boolean  @default(true) @map("referral_commission_enabled")
+  referralCommissionRateBps    Int      @default(200) @map("referral_commission_rate_bps")
+  referralCutoffDay            Int      @default(15) @map("referral_cutoff_day")
+  createdAt                    DateTime @default(now()) @map("created_at")
 
   plan               ChitPlan                @relation("PlanVersions", fields: [planId], references: [id], onDelete: Restrict)
   activeForPlan      ChitPlan?               @relation("ActivePlanVersion")
-  createdByAdmin     AdminUser               @relation(fields: [createdByAdminId], references: [userId], onDelete: Restrict)
+  createdByAdmin     AdminUser?              @relation(fields: [createdByAdminId], references: [userId], onDelete: SetNull)
   monthlySchedules   MonthlyPlanSchedule[]
   activationRequests PlanActivationRequest[]
   enrollments        MemberPlanEnrollment[]
@@ -232,6 +270,7 @@ model MonthlyPlanSchedule {
   monthNumber      Int       @map("month_number")
   installmentPaise BigInt    @map("installment_paise")
   prizePaise       BigInt    @map("prize_paise")
+  dueDateLabel     String    @default("") @map("due_date_label")
   dueDate          DateTime? @map("due_date")
   specialBenefit   String?   @map("special_benefit")
   description      String?
@@ -274,15 +313,15 @@ model MemberPlanEnrollment {
   activatedAt        DateTime         @default(now()) @map("activated_at")
   activatedByAdminId String           @map("activated_by_admin_id")
 
-  member                  MemberProfile                 @relation(fields: [memberId], references: [userId], onDelete: Restrict)
-  plan                    ChitPlan                      @relation(fields: [planId], references: [id], onDelete: Restrict)
-  planVersion             PlanVersion                   @relation(fields: [planVersionId], references: [id], onDelete: Restrict)
-  activatedByAdmin        AdminUser                     @relation(fields: [activatedByAdminId], references: [userId], onDelete: Restrict)
-  paymentSubmissions      PaymentSubmission[]
-  paymentLedgers          PaymentLedger[]
-  commissionLedgers       ReferralCommissionLedger[]
-  leaderAdjustments       LeaderInstallmentAdjustment[]
-  seatAllocationRequests  SeatAllocationRequest[]
+  member                 MemberProfile                 @relation(fields: [memberId], references: [userId], onDelete: Restrict)
+  plan                   ChitPlan                      @relation(fields: [planId], references: [id], onDelete: Restrict)
+  planVersion            PlanVersion                   @relation(fields: [planVersionId], references: [id], onDelete: Restrict)
+  activatedByAdmin       AdminUser                     @relation(fields: [activatedByAdminId], references: [userId], onDelete: Restrict)
+  paymentSubmissions     PaymentSubmission[]
+  paymentLedgers         PaymentLedger[]
+  commissionLedgers      ReferralCommissionLedger[]
+  leaderAdjustments      LeaderInstallmentAdjustment[]
+  seatAllocationRequests SeatAllocationRequest[]
 
   @@index([memberId, status])
   @@map("member_plan_enrollments")
@@ -292,6 +331,7 @@ model PaymentSubmission {
   id                   String         @id @default(cuid())
   enrollmentId         String         @map("enrollment_id")
   memberId             String         @map("member_id")
+  planName             String         @default("") @map("plan_name")
   installmentMonth     Int            @map("installment_month")
   submittedAmountPaise BigInt         @map("submitted_amount_paise")
   utrNumber            String         @map("utr_number")
@@ -312,6 +352,7 @@ model PaymentSubmission {
 
   @@index([enrollmentId, installmentMonth])
   @@index([status, submittedAt])
+  @@index([utrNumber])
   @@map("payment_submissions")
 }
 
@@ -329,11 +370,11 @@ model PaymentLedger {
   approvedByAdminId   String                 @map("approved_by_admin_id")
   approvedAt          DateTime               @default(now()) @map("approved_at")
 
-  submission       PaymentSubmission          @relation(fields: [paymentSubmissionId], references: [id], onDelete: Restrict)
-  enrollment       MemberPlanEnrollment       @relation(fields: [enrollmentId], references: [id], onDelete: Restrict)
-  member           MemberProfile              @relation(fields: [memberId], references: [userId], onDelete: Restrict)
-  plan             ChitPlan                   @relation(fields: [planId], references: [id], onDelete: Restrict)
-  approvedByAdmin  AdminUser                  @relation(fields: [approvedByAdminId], references: [userId], onDelete: Restrict)
+  submission       PaymentSubmission         @relation(fields: [paymentSubmissionId], references: [id], onDelete: Restrict)
+  enrollment       MemberPlanEnrollment      @relation(fields: [enrollmentId], references: [id], onDelete: Restrict)
+  member           MemberProfile             @relation(fields: [memberId], references: [userId], onDelete: Restrict)
+  plan             ChitPlan                  @relation(fields: [planId], references: [id], onDelete: Restrict)
+  approvedByAdmin  AdminUser                 @relation(fields: [approvedByAdminId], references: [userId], onDelete: Restrict)
   commissionRecord ReferralCommissionLedger?
 
   @@index([enrollmentId, installmentMonth])
@@ -355,58 +396,121 @@ model ReferralRelationship {
 }
 
 // Immutable append-only referral commission ledger.
+// Ratified production rules: per-plan flat 2% (200 bps) or 0% (OFF / past Admin Approval Date IST cut-off).
 model ReferralCommissionLedger {
-  id                       String                     @id @default(cuid())
-  paymentLedgerId          String                     @unique @map("payment_ledger_id")
-  idempotencyKey           String                     @unique @map("idempotency_key")
-  payingMemberId           String                     @map("paying_member_id")
-  referringMemberId        String                     @map("referring_member_id")
-  enrollmentId             String                     @map("enrollment_id")
-  planId                   String                     @map("plan_id")
-  paymentMonth             Int                        @map("payment_month")
-  eligiblePaymentSeqNo     Int                        @map("eligible_payment_seq_no")
-  approvedPaymentPaise     BigInt                     @map("approved_payment_paise")
-  // Confirmed Q1/Q2 rates: 200 (2%), 300 (3%), 500 (5%), or 0 (after 15th cut-off)
-  commissionRateBps        Int                        @map("commission_rate_bps")
-  commissionPaise          BigInt                     @map("commission_paise")
-  cutoffEligible           Boolean                    @map("cutoff_eligible")
-  adjustmentStatus         CommissionAdjustmentStatus @default(PENDING) @map("adjustment_status")
-  approvalStatus           ApprovalStatus             @default(APPROVED) @map("approval_status")
-  calculatedAt             DateTime                   @default(now()) @map("calculated_at")
+  id                     String                     @id @default(cuid())
+  paymentLedgerId        String                     @unique @map("payment_ledger_id")
+  idempotencyKey         String                     @unique @map("idempotency_key")
+  payingMemberId         String                     @map("paying_member_id")
+  referringMemberId      String                     @map("referring_member_id")
+  enrollmentId           String                     @map("enrollment_id")
+  planId                 String                     @map("plan_id")
+  paymentMonth           Int                        @map("payment_month")
+  eligiblePaymentSeqNo   Int                        @map("eligible_payment_seq_no")
+  approvedPaymentPaise   BigInt                     @map("approved_payment_paise")
+  commissionRateBps      Int                        @map("commission_rate_bps")
+  commissionPaise        BigInt                     @map("commission_paise")
+  cutoffEligible         Boolean                    @map("cutoff_eligible")
+  cutoffDayApplied       Int                        @default(15) @map("cutoff_day_applied")
+  cutoffDateBasis        String                     @default("ADMIN_APPROVAL_DATE_IST") @map("cutoff_date_basis")
+  cutoffEvaluatedDateIst String                     @default("") @map("cutoff_evaluated_date_ist")
+  paymentSubmittedAt     DateTime?                  @map("payment_submitted_at")
+  paymentApprovedAt      DateTime?                  @map("payment_approved_at")
+  adjustmentStatus       CommissionAdjustmentStatus @default(PENDING) @map("adjustment_status")
+  approvalStatus         ApprovalStatus             @default(APPROVED) @map("approval_status")
+  calculatedAt           DateTime                   @default(now()) @map("calculated_at")
 
-  paymentLedger   PaymentLedger        @relation(fields: [paymentLedgerId], references: [id], onDelete: Restrict)
-  payingMember    MemberProfile        @relation("PayingMemberCommissions", fields: [payingMemberId], references: [userId], onDelete: Restrict)
-  referringMember MemberProfile        @relation("ReferringMemberCommissions", fields: [referringMemberId], references: [userId], onDelete: Restrict)
-  enrollment      MemberPlanEnrollment @relation(fields: [enrollmentId], references: [id], onDelete: Restrict)
-  plan            ChitPlan             @relation(fields: [planId], references: [id], onDelete: Restrict)
+  paymentLedger   PaymentLedger                    @relation(fields: [paymentLedgerId], references: [id], onDelete: Restrict)
+  payingMember    MemberProfile                    @relation("PayingMemberCommissions", fields: [payingMemberId], references: [userId], onDelete: Restrict)
+  referringMember MemberProfile                    @relation("ReferringMemberCommissions", fields: [referringMemberId], references: [userId], onDelete: Restrict)
+  enrollment      MemberPlanEnrollment             @relation(fields: [enrollmentId], references: [id], onDelete: Restrict)
+  plan            ChitPlan                         @relation(fields: [planId], references: [id], onDelete: Restrict)
+  allocations     CommissionAdjustmentAllocation[]
 
   @@index([referringMemberId, paymentMonth])
   @@map("referral_commission_ledger")
 }
 
-// Always stores Original Installment, Commission Deduction, and Net Amount Due separately (e.g., 6600 - 132 = 6468).
+// Always stores Original Installment, Commission Deduction, Net Amount Due, and Carry-Forward tracking separately.
 model LeaderInstallmentAdjustment {
-  id                        String   @id @default(cuid())
-  leaderMemberId            String   @map("leader_member_id")
-  leaderEnrollmentId        String   @map("leader_enrollment_id")
-  targetMonth               Int      @map("target_month")
-  originalInstallmentPaise  BigInt   @map("original_installment_paise")
-  commissionDeductionPaise  BigInt   @map("commission_deduction_paise")
-  netAmountDuePaise         BigInt   @map("net_amount_due_paise")
-  updatedAt                 DateTime @updatedAt @map("updated_at")
+  id                       String   @id @default(cuid())
+  leaderMemberId           String   @map("leader_member_id")
+  leaderEnrollmentId       String   @map("leader_enrollment_id")
+  targetMonth              Int      @map("target_month")
+  originalInstallmentPaise BigInt   @map("original_installment_paise")
+  commissionDeductionPaise BigInt   @map("commission_deduction_paise")
+  netAmountDuePaise        BigInt   @map("net_amount_due_paise")
+  surplusHeldPaise         BigInt   @default(0) @map("surplus_held_paise")
+  carriedInPaise           BigInt   @default(0) @map("carried_in_paise")
+  carriedOutPaise          BigInt   @default(0) @map("carried_out_paise")
+  commissionIdsJson        Json     @default("[]") @map("commission_ids_json")
+  updatedAt                DateTime @updatedAt @map("updated_at")
 
-  leaderMember     MemberProfile        @relation(fields: [leaderMemberId], references: [userId], onDelete: Restrict)
-  leaderEnrollment MemberPlanEnrollment @relation(fields: [leaderEnrollmentId], references: [id], onDelete: Restrict)
+  leaderMember     MemberProfile                    @relation(fields: [leaderMemberId], references: [userId], onDelete: Restrict)
+  leaderEnrollment MemberPlanEnrollment             @relation(fields: [leaderEnrollmentId], references: [id], onDelete: Restrict)
+  allocations      CommissionAdjustmentAllocation[]
 
   @@unique([leaderEnrollmentId, targetMonth])
   @@map("leader_installment_adjustments")
 }
 
+// Immutable append-only allocation ledger proving every paise of commission deducted or carried forward.
+model CommissionAdjustmentAllocation {
+  id                 String   @id @default(cuid())
+  commissionLedgerId String   @map("commission_ledger_id")
+  leaderAdjustmentId String   @map("leader_adjustment_id")
+  leaderMemberId     String   @map("leader_member_id")
+  appliedPaise       BigInt   @map("applied_paise")
+  idempotencyKey     String   @unique @map("idempotency_key")
+  appliedAt          DateTime @default(now()) @map("applied_at")
+
+  commissionLedger ReferralCommissionLedger    @relation(fields: [commissionLedgerId], references: [id], onDelete: Restrict)
+  leaderAdjustment LeaderInstallmentAdjustment @relation(fields: [leaderAdjustmentId], references: [id], onDelete: Restrict)
+  leaderMember     MemberProfile               @relation(fields: [leaderMemberId], references: [userId], onDelete: Restrict)
+
+  @@unique([commissionLedgerId, leaderAdjustmentId])
+  @@index([leaderMemberId, appliedAt])
+  @@map("commission_adjustment_allocations")
+}
+
+// Future MAGIZH SHOPPING external Member ID mapping (strictly isolated; zero B5 / Coins coupling).
+model MemberExternalIdentity {
+  id               String                   @id @default(cuid())
+  userId           String                   @map("user_id")
+  provider         ExternalIdentityProvider @default(MAGIZH_SHOPPING)
+  externalMemberId String                   @map("external_member_id")
+  linkStatus       ExternalLinkStatus       @default(PENDING_APPROVAL) @map("link_status")
+  linkedAt         DateTime                 @default(now()) @map("linked_at")
+  revokedAt        DateTime?                @map("revoked_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@unique([provider, externalMemberId])
+  @@unique([userId, provider])
+  @@index([userId, linkStatus])
+  @@map("member_external_identities")
+}
+
+// One-time SSO assertion nonce registry preventing token replay attacks.
+model SsoConsumedNonce {
+  jti        String                   @id
+  provider   ExternalIdentityProvider @default(MAGIZH_SHOPPING)
+  expiresAt  DateTime                 @map("expires_at")
+  consumedAt DateTime                 @default(now()) @map("consumed_at")
+
+  @@index([expiresAt])
+  @@map("sso_consumed_nonces")
+}
+
 model SeatAllocationRequest {
   id                      String         @id @default(cuid())
   enrollmentId            String         @map("enrollment_id")
+  memberId                String         @map("member_id")
+  planId                  String         @map("plan_id")
   requestedMonth          Int            @map("requested_month")
+  publishedPrizePaise     BigInt         @map("published_prize_paise")
   eligibilitySnapshotJson Json           @map("eligibility_snapshot_json")
+  memberNote              String?        @map("member_note")
   status                  ApprovalStatus @default(PENDING)
   adminRemarks            String?        @map("admin_remarks")
   reviewedByAdminId       String?        @map("reviewed_by_admin_id")
@@ -424,6 +528,9 @@ model SeatAllocationRequest {
 model SeatAllocationRecord {
   id                String   @id @default(cuid())
   requestId         String   @unique @map("request_id")
+  enrollmentId      String   @map("enrollment_id")
+  memberId          String   @map("member_id")
+  planId            String   @map("plan_id")
   seatNumber        Int      @map("seat_number")
   allocatedMonth    Int      @map("allocated_month")
   prizePaise        BigInt   @map("prize_paise")
@@ -431,9 +538,39 @@ model SeatAllocationRecord {
   allocatedAt       DateTime @default(now()) @map("allocated_at")
 
   request         SeatAllocationRequest @relation(fields: [requestId], references: [id], onDelete: Restrict)
+  plan            ChitPlan              @relation(fields: [planId], references: [id], onDelete: Restrict)
   approvedByAdmin AdminUser             @relation(fields: [approvedByAdminId], references: [userId], onDelete: Restrict)
 
+  @@unique([planId, seatNumber])
+  @@index([memberId])
   @@map("seat_allocation_records")
+}
+
+model SupportTicket {
+  id         String              @id @default(cuid())
+  ticketCode String              @unique @map("ticket_code")
+  memberId   String              @map("member_id")
+  category   String
+  subject    String
+  message    String
+  status     SupportTicketStatus @default(OPEN)
+  createdAt  DateTime            @default(now()) @map("created_at")
+
+  member MemberProfile @relation(fields: [memberId], references: [userId], onDelete: Restrict)
+
+  @@index([memberId, createdAt])
+  @@map("support_tickets")
+}
+
+model OrgSettings {
+  id               String   @id @default("default")
+  organizationName String   @map("organization_name")
+  defaultUpiId     String   @map("default_upi_id")
+  supportEmail     String   @map("support_email")
+  officeHours      String   @map("office_hours")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  @@map("org_settings")
 }
 
 model Notification {

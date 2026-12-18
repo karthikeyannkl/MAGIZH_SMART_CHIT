@@ -1,0 +1,35 @@
+# ==============================================================================
+# MAGIZH SMART CHIT — AIC CLOUD Production systemd Service Unit
+# Install to: /etc/systemd/system/magizh-smart-chit.service
+# ==============================================================================
+[Unit]
+Description=MAGIZH SMART CHIT Production API Service
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=magizhchit
+Group=magizhchit
+WorkingDirectory=/opt/magizh-smart-chit/server
+EnvironmentFile=/etc/magizh-smart-chit/production.env
+ExecStart=/usr/bin/node /opt/magizh-smart-chit/server/dist/index.js
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+# Process Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/magizh-smart-chit/private_uploads
+LimitNOFILE=65535
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=magizh-smart-chit-api
+
+[Install]
+WantedBy=multi-user.target

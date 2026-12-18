@@ -1,7 +1,6 @@
 import {
-  calculateCommissionPaise,
-  computeLeaderInstallmentBreakdown,
-  getConfirmedCommissionRateBps,
+  computeFlatPlanReferralCommission,
+  FLAT_REFERRAL_COMMISSION_BPS,
   MONTHLY_CUTOFF_DAY,
   type CommissionAdjustmentStatus,
   type CommissionPolicySnapshot,
@@ -9,26 +8,37 @@ import {
 import { DEFAULT_COMMISSION_POLICY } from '../../config/commissionPolicy.js';
 import type {
   ChitStore,
+  StoredCommissionAllocation,
   StoredCommissionLedger,
+  StoredEnrollment,
   StoredLeaderAdjustment,
   StoredPaymentLedger,
   StoredPaymentSubmission,
 } from '../../store/chitStore.js';
-import { getLockedPlanDetailForEnrollment } from '../public/publicPlanCatalog.js';
+import {
+  buildEffectiveSchedulesForEnrollment,
+  getLockedPlanPolicyForEnrollment,
+} from '../public/publicPlanCatalog.js';
 import { generateRecordId } from '../../security/tokens.js';
 
 export interface IstCutoffEvaluation {
   dayOfMonth: number;
   istDateLabel: string;
+  cutoffDay: number;
   isWithinCutoff: boolean;
 }
 
 /**
- * Evaluates the confirmed 15th-of-month cut-off strictly in India Standard Time (Asia/Kolkata).
- * Example: 2026-12-15T18:29:59Z -> 2026-12-15 23:59:59 IST (day 15 -> eligible).
- * Example: 2026-12-15T18:30:01Z -> 2026-12-16 00:00:01 IST (day 16 -> ineligible, 0%).
+ * Evaluates the Admin-configured cut-off day strictly in India Standard Time (Asia/Kolkata).
+ * Ratified Rule: Evaluated against **Admin Payment Approval Date (IST)**, NOT submission date.
+ * Example (Cut-off 15):
+ *   2026-12-15T18:29:59Z -> 2026-12-15 23:59:59 IST (day 15 -> eligible, flat 2%)
+ *   2026-12-15T18:30:01Z -> 2026-12-16 00:00:01 IST (day 16 -> ineligible, 0%)
  */
-export function evaluateIstCutoff(isoTimestamp: string): IstCutoffEvaluation {
+export function evaluateIstCutoff(
+  isoTimestamp: string,
+  cutoffDay: number = MONTHLY_CUTOFF_DAY,
+): IstCutoffEvaluation {
   const date = new Date(isoTimestamp);
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Kolkata',
@@ -45,12 +55,21 @@ export function evaluateIstCutoff(isoTimestamp: string): IstCutoffEvaluation {
   return {
     dayOfMonth,
     istDateLabel: `${year}-${month}-${dayStr} (IST)`,
-    isWithinCutoff: dayOfMonth >= 1 && dayOfMonth <= MONTHLY_CUTOFF_DAY,
+    cutoffDay,
+    isWithinCutoff: dayOfMonth >= 1 && dayOfMonth <= cutoffDay,
   };
 }
 
 /**
- * Returns total same-month commission deduction currently applied to a leader's enrollment/month.
+ * Returns the approved Seat/Prize allocation month for an enrollment, or null if not allocated.
+ */
+export function getEnrollmentAllocatedMonth(store: ChitStore, enrollmentId: string): number | null {
+  const record = store.data.seatAllocationRecords.find((r) => r.enrollmentId === enrollmentId);
+  return record ? record.allocatedMonth : null;
+}
+
+/**
+ * Returns commission adjustment currently applied to a leader's specific enrollment + month.
  */
 export function getLeaderAdjustmentForEnrollmentMonth(
   store: ChitStore,
@@ -65,13 +84,247 @@ export function getLeaderAdjustmentForEnrollmentMonth(
 }
 
 /**
- * Atomic, Idempotent Referral Commission Engine (Phase 7):
- * Triggered ONLY inside Admin payment approval right after immutable `payment_ledger` creation.
+ * Returns the exact unapplied (carried-forward) referral commission balance for a member,
+ * derived strictly from immutable commission ledger entries minus immutable allocation entries.
+ */
+export function getMemberUnappliedCommissionBalancePaise(store: ChitStore, memberId: string): number {
+  const totalEarnedPaise = store.data.commissionLedger
+    .filter((c) => c.referringMemberId === memberId && c.approvalStatus === 'APPROVED')
+    .reduce((acc, c) => acc + c.commissionPaise, 0);
+
+  const totalAllocatedPaise = store.data.commissionAllocations
+    .filter((a) => a.leaderMemberId === memberId)
+    .reduce((acc, a) => acc + a.appliedPaise, 0);
+
+  return Math.max(0, totalEarnedPaise - totalAllocatedPaise);
+}
+
+export interface CarryForwardApplicationResult {
+  touchedAdjustments: StoredLeaderAdjustment[];
+  newAllocations: StoredCommissionAllocation[];
+  totalAppliedPaise: number;
+  remainingUnappliedPaise: number;
+  spilledToFutureMonths: boolean;
+}
+
+/**
+ * Applies a newly earned commission credit against the referrer's next unpaid monthly installment(s),
+ * automatically carrying forward any unused surplus to subsequent unpaid installments while
+ * recording every paise in immutable `commissionAllocations` (preventing duplicate deductions).
+ */
+function applyCommissionWithCarryForward(
+  store: ChitStore,
+  params: {
+    commissionRecord: StoredCommissionLedger;
+    referrerMemberId: string;
+    preferredPlanId: string;
+    nowIso: string;
+  },
+): CarryForwardApplicationResult {
+  const { commissionRecord, referrerMemberId, preferredPlanId, nowIso } = params;
+  const touchedAdjustments: StoredLeaderAdjustment[] = [];
+  const newAllocations: StoredCommissionAllocation[] = [];
+
+  if (commissionRecord.commissionPaise <= 0) {
+    return {
+      touchedAdjustments,
+      newAllocations,
+      totalAppliedPaise: 0,
+      remainingUnappliedPaise: 0,
+      spilledToFutureMonths: false,
+    };
+  }
+
+  // Verify how much of this specific commission record has not yet been allocated (strict idempotency)
+  const alreadyAllocatedForThisCommission = store.data.commissionAllocations
+    .filter((a) => a.commissionLedgerId === commissionRecord.id)
+    .reduce((acc, a) => acc + a.appliedPaise, 0);
+
+  let remainingPaise = Math.max(
+    0,
+    commissionRecord.commissionPaise - alreadyAllocatedForThisCommission,
+  );
+  if (remainingPaise === 0) {
+    return {
+      touchedAdjustments,
+      newAllocations,
+      totalAppliedPaise: 0,
+      remainingUnappliedPaise: 0,
+      spilledToFutureMonths: false,
+    };
+  }
+
+  // Order leader's active enrollments: matching plan first, then oldest active enrollment
+  const leaderEnrollments = store.data.enrollments
+    .filter((e) => e.memberId === referrerMemberId && e.status === 'ACTIVE')
+    .sort((a, b) => {
+      const aMatch = a.planId === preferredPlanId ? 0 : 1;
+      const bMatch = b.planId === preferredPlanId ? 0 : 1;
+      if (aMatch !== bMatch) return aMatch - bMatch;
+      return Date.parse(a.activatedAt) - Date.parse(b.activatedAt);
+    });
+
+  let totalAppliedPaise = 0;
+  let monthsTouchedCount = 0;
+
+  for (const enrollment of leaderEnrollments) {
+    if (remainingPaise <= 0) break;
+
+    const allocatedMonth = getEnrollmentAllocatedMonth(store, enrollment.id);
+    const effectiveSchedules = buildEffectiveSchedulesForEnrollment({
+      plans: store.data.plans,
+      planId: enrollment.planId,
+      planVersionNumber: enrollment.planVersionNumber,
+      memberAllocatedMonth: allocatedMonth,
+    });
+
+    const paidMonthsSet = new Set(
+      store.data.paymentLedger
+        .filter((l) => l.enrollmentId === enrollment.id)
+        .map((l) => l.installmentMonth),
+    );
+
+    const unpaidSchedules = effectiveSchedules.filter(
+      (s) => s.isActive && !paidMonthsSet.has(s.monthNumber),
+    );
+
+    for (const scheduleRow of unpaidSchedules) {
+      if (remainingPaise <= 0) break;
+
+      const targetMonth = scheduleRow.monthNumber;
+      const effectiveInstallmentPaise = scheduleRow.installmentPaise;
+
+      let adj = store.data.leaderAdjustments.find(
+        (a) => a.leaderEnrollmentId === enrollment.id && a.targetMonth === targetMonth,
+      );
+
+      if (!adj) {
+        adj = {
+          id: generateRecordId('adj'),
+          leaderMemberId: referrerMemberId,
+          leaderEnrollmentId: enrollment.id,
+          targetMonth,
+          originalInstallmentPaise: effectiveInstallmentPaise,
+          commissionDeductionPaise: 0,
+          netAmountDuePaise: effectiveInstallmentPaise,
+          surplusHeldPaise: 0,
+          carriedInPaise: 0,
+          carriedOutPaise: 0,
+          commissionIds: [],
+          updatedAt: nowIso,
+        };
+        store.data.leaderAdjustments.push(adj);
+      } else {
+        // Keep original installment synchronized with member's effective installment (e.g., after prize allocation)
+        adj.originalInstallmentPaise = effectiveInstallmentPaise;
+      }
+
+      const roomPaise = Math.max(0, adj.originalInstallmentPaise - adj.commissionDeductionPaise);
+      if (roomPaise <= 0) continue;
+
+      // Strict idempotency guard on (commissionLedgerId, leaderAdjustmentId)
+      const dupAlloc = store.data.commissionAllocations.find(
+        (a) => a.commissionLedgerId === commissionRecord.id && a.leaderAdjustmentId === adj!.id,
+      );
+      if (dupAlloc) continue;
+
+      const applyNow = Math.min(remainingPaise, roomPaise);
+      const isCarryIn = monthsTouchedCount > 0;
+
+      const alloc: StoredCommissionAllocation = {
+        id: generateRecordId('cal'),
+        commissionLedgerId: commissionRecord.id,
+        leaderAdjustmentId: adj.id,
+        leaderMemberId: referrerMemberId,
+        appliedPaise: applyNow,
+        idempotencyKey: `alloc_${commissionRecord.id}_${adj.id}`,
+        appliedAt: nowIso,
+      };
+      store.data.commissionAllocations.push(alloc);
+      newAllocations.push(alloc);
+
+      adj.commissionDeductionPaise += applyNow;
+      adj.netAmountDuePaise = Math.max(0, adj.originalInstallmentPaise - adj.commissionDeductionPaise);
+      if (isCarryIn) {
+        adj.carriedInPaise = (adj.carriedInPaise ?? 0) + applyNow;
+      }
+      remainingPaise -= applyNow;
+      if (remainingPaise > 0) {
+        adj.carriedOutPaise = (adj.carriedOutPaise ?? 0) + remainingPaise;
+      }
+      if (!adj.commissionIds.includes(commissionRecord.id)) {
+        adj.commissionIds.push(commissionRecord.id);
+      }
+      adj.surplusHeldPaise = 0; // Ratified carry-forward replaces static hold
+      adj.updatedAt = nowIso;
+
+      if (!touchedAdjustments.some((t) => t.id === adj!.id)) {
+        touchedAdjustments.push(adj);
+      }
+      totalAppliedPaise += applyNow;
+      monthsTouchedCount += 1;
+    }
+  }
+
+  return {
+    touchedAdjustments,
+    newAllocations,
+    totalAppliedPaise,
+    remainingUnappliedPaise: remainingPaise,
+    spilledToFutureMonths: monthsTouchedCount > 1 || remainingPaise > 0,
+  };
+}
+
+/**
+ * Re-applies any unapplied carried-forward commission credits when a referrer activates a new plan enrollment.
+ */
+export function applyPendingCarryForwardToNewEnrollment(
+  store: ChitStore,
+  enrollment: StoredEnrollment,
+): CarryForwardApplicationResult {
+  const nowIso = new Date().toISOString();
+  const touchedAdjustments: StoredLeaderAdjustment[] = [];
+  const newAllocations: StoredCommissionAllocation[] = [];
+  let totalAppliedPaise = 0;
+
+  const earnedCommissions = store.data.commissionLedger
+    .filter((c) => c.referringMemberId === enrollment.memberId && c.commissionPaise > 0)
+    .sort((a, b) => Date.parse(a.calculatedAt) - Date.parse(b.calculatedAt));
+
+  for (const comm of earnedCommissions) {
+    const res = applyCommissionWithCarryForward(store, {
+      commissionRecord: comm,
+      referrerMemberId: enrollment.memberId,
+      preferredPlanId: enrollment.planId,
+      nowIso,
+    });
+    for (const adj of res.touchedAdjustments) {
+      if (!touchedAdjustments.some((t) => t.id === adj.id)) touchedAdjustments.push(adj);
+    }
+    newAllocations.push(...res.newAllocations);
+    totalAppliedPaise += res.totalAppliedPaise;
+  }
+
+  return {
+    touchedAdjustments,
+    newAllocations,
+    totalAppliedPaise,
+    remainingUnappliedPaise: getMemberUnappliedCommissionBalancePaise(store, enrollment.memberId),
+    spilledToFutureMonths: newAllocations.length > 0,
+  };
+}
+
+/**
+ * Atomic, Idempotent Production Referral Commission Engine (AIC CLOUD Release):
+ * - Triggered ONLY inside Admin payment approval right after immutable `payment_ledger` creation.
  * - Never generates commission for pending or rejected payments.
- * - Never duplicates commission for the same payment_ledger or enrollment+month.
- * - Preserves confirmed Q1 (2%/3%/5% payment sequence), Q2 (15th IST cut-off -> 0% after 15th),
- *   and Q3 (same-month leader installment deduction displaying Original, Deduction & Net Due separately).
- * - Never invents a surplus payout/carry-forward rule (excess flagged ON_HOLD_PENDING_POLICY).
+ * - Never duplicates commission for the same `payment_ledger` (strict idempotency).
+ * - Enforces per-plan Referral ON/OFF + uniform flat 2% (200 bps, no Level 1/2/3 split)
+ *   calculated strictly on the actual Admin-approved payment amount.
+ * - Evaluates cut-off strictly using **Admin Payment Approval Date in IST** (`ADMIN_APPROVAL_DATE_IST`)
+ *   against the plan's Admin-configured Cut-Off Day (`1-31`).
+ * - Automatically deducts earned commission from the referrer's next unpaid monthly installment(s)
+ *   and carries forward any unused surplus balance via immutable allocation ledgers.
  */
 export function processCommissionForApprovedPayment(
   store: ChitStore,
@@ -81,186 +334,114 @@ export function processCommissionForApprovedPayment(
 ): {
   commissionRecord: StoredCommissionLedger | null;
   leaderAdjustment: StoredLeaderAdjustment | null;
+  touchedAdjustments: StoredLeaderAdjustment[];
+  newAllocations: StoredCommissionAllocation[];
+  carriedForwardBalancePaise: number;
   idempotentReplay: boolean;
 } {
-  // 1. Strict idempotency guard on paymentLedgerId
+  // 1. Strict idempotency guard on paymentLedgerId (never duplicate commission for same payment)
   const existingByLedger = store.data.commissionLedger.find(
     (c) => c.paymentLedgerId === ledgerEntry.id,
   );
   if (existingByLedger) {
-    return { commissionRecord: existingByLedger, leaderAdjustment: null, idempotentReplay: true };
+    return {
+      commissionRecord: existingByLedger,
+      leaderAdjustment: null,
+      touchedAdjustments: [],
+      newAllocations: [],
+      carriedForwardBalancePaise: getMemberUnappliedCommissionBalancePaise(
+        store,
+        existingByLedger.referringMemberId,
+      ),
+      idempotentReplay: true,
+    };
   }
 
-  // 2. Prevent duplicate commission for the same (enrollmentId, paymentMonth)
-  const existingForMonth = store.data.commissionLedger.find(
-    (c) =>
-      c.enrollmentId === ledgerEntry.enrollmentId &&
-      c.paymentMonth === ledgerEntry.installmentMonth,
-  );
-  if (existingForMonth) {
-    return { commissionRecord: existingForMonth, leaderAdjustment: null, idempotentReplay: true };
-  }
-
-  // 3. Resolve permanent referral relationship (never self-referral)
+  // 2. Resolve permanent referral relationship (never self-referral)
   const rel = store.data.referralRelationships.find(
     (r) => r.referredMemberId === ledgerEntry.memberId,
   );
   if (!rel || rel.referrerMemberId === ledgerEntry.memberId) {
-    return { commissionRecord: null, leaderAdjustment: null, idempotentReplay: false };
+    return {
+      commissionRecord: null,
+      leaderAdjustment: null,
+      touchedAdjustments: [],
+      newAllocations: [],
+      carriedForwardBalancePaise: 0,
+      idempotentReplay: false,
+    };
   }
 
   const referrerUser = store.data.users.find(
     (u) => u.id === rel.referrerMemberId && u.userType === 'MEMBER' && u.status === 'ACTIVE',
   );
   if (!referrerUser) {
-    return { commissionRecord: null, leaderAdjustment: null, idempotentReplay: false };
+    return {
+      commissionRecord: null,
+      leaderAdjustment: null,
+      touchedAdjustments: [],
+      newAllocations: [],
+      carriedForwardBalancePaise: 0,
+      idempotentReplay: false,
+    };
   }
 
-  // 4. Determine commission basis amount & partial-payment threshold (Q4-Open isolated via policy)
+  // 3. Resolve locked plan version's per-plan referral policy (ON/OFF, flat 2%, cut-off day)
   const payingEnrollment = store.data.enrollments.find((e) => e.id === ledgerEntry.enrollmentId);
   if (!payingEnrollment) {
-    return { commissionRecord: null, leaderAdjustment: null, idempotentReplay: false };
+    return {
+      commissionRecord: null,
+      leaderAdjustment: null,
+      touchedAdjustments: [],
+      newAllocations: [],
+      carriedForwardBalancePaise: 0,
+      idempotentReplay: false,
+    };
   }
 
-  const lockedPlan = getLockedPlanDetailForEnrollment(
+  const planPolicy = getLockedPlanPolicyForEnrollment(
     store.data.plans,
     payingEnrollment.planId,
     payingEnrollment.planVersionNumber,
   );
-  const monthSchedule = lockedPlan?.monthlySchedules.find(
-    (s) => s.monthNumber === ledgerEntry.installmentMonth,
-  );
-  const scheduledInstallmentPaise = monthSchedule?.installmentPaise ?? ledgerEntry.amountPaise;
 
-  const approvedForMonthPaise = store.data.paymentLedger
-    .filter(
-      (l) =>
-        l.enrollmentId === ledgerEntry.enrollmentId &&
-        l.installmentMonth === ledgerEntry.installmentMonth,
-    )
-    .reduce((acc, l) => acc + l.amountPaise, 0);
-
-  if (
-    policy.partialPaymentTrigger === 'FULL_MONTH_THRESHOLD_ONLY' &&
-    approvedForMonthPaise < scheduledInstallmentPaise
-  ) {
-    return { commissionRecord: null, leaderAdjustment: null, idempotentReplay: false };
+  // Per-plan Referral OFF -> ZERO commission generated
+  if (!planPolicy.referralCommissionEnabled) {
+    return {
+      commissionRecord: null,
+      leaderAdjustment: null,
+      touchedAdjustments: [],
+      newAllocations: [],
+      carriedForwardBalancePaise: getMemberUnappliedCommissionBalancePaise(store, referrerUser.id),
+      idempotentReplay: false,
+    };
   }
 
-  const commissionBasisPaise =
-    policy.partialPaymentTrigger === 'FULL_MONTH_THRESHOLD_ONLY'
-      ? approvedForMonthPaise
-      : ledgerEntry.amountPaise;
-
-  // 5. Evaluate confirmed 15th-of-month cut-off in IST (Q2-Open date basis isolated via policy)
+  // 4. Evaluate Admin-configured Cut-Off Day strictly on Admin Payment Approval Date (IST)
+  const dateBasis = policy.cutoffDateBasis ?? 'ADMIN_APPROVAL_DATE_IST';
   const dateBasisTimestamp =
-    policy.cutoffDateBasis === 'ADMIN_APPROVAL_DATE_IST'
-      ? ledgerEntry.approvedAt
-      : submission.submittedAt;
-  const cutoff = evaluateIstCutoff(dateBasisTimestamp);
+    dateBasis === 'ADMIN_APPROVAL_DATE_IST' ? ledgerEntry.approvedAt : submission.submittedAt;
+  const cutoff = evaluateIstCutoff(dateBasisTimestamp, planPolicy.referralCutoffDay);
 
-  // 6. Compute payment-sequence number (Q1-Open scope isolated via policy)
-  // Only prior cutoff-eligible approved payments advance the eligible payment sequence.
-  const priorEligibleCount = store.data.commissionLedger.filter((c) => {
-    if (!c.cutoffEligible || c.approvalStatus !== 'APPROVED') return false;
-    if (policy.sequenceScope === 'PER_MEMBER') {
-      return c.payingMemberId === ledgerEntry.memberId;
-    }
-    return c.enrollmentId === ledgerEntry.enrollmentId;
-  }).length;
+  // 5. Compute flat 2% (default 200 bps) strictly on actual Admin-approved payment amount
+  const flatResult = computeFlatPlanReferralCommission({
+    referralCommissionEnabled: planPolicy.referralCommissionEnabled,
+    approvedPaymentPaise: ledgerEntry.amountPaise,
+    cutoffDay: planPolicy.referralCutoffDay,
+    approvalDayOfMonthIst: cutoff.dayOfMonth,
+    rateBps: planPolicy.referralCommissionRateBps || FLAT_REFERRAL_COMMISSION_BPS,
+  });
 
-  const eligiblePaymentSeqNo = cutoff.isWithinCutoff ? priorEligibleCount + 1 : 0;
-  const rateBps = cutoff.isWithinCutoff
-    ? getConfirmedCommissionRateBps(eligiblePaymentSeqNo, true)
-    : 0;
-  const commissionPaise = calculateCommissionPaise(commissionBasisPaise, rateBps);
+  const priorEligibleCount = store.data.commissionLedger.filter(
+    (c) =>
+      c.cutoffEligible &&
+      c.approvalStatus === 'APPROVED' &&
+      c.enrollmentId === ledgerEntry.enrollmentId,
+  ).length;
+  const eligiblePaymentSeqNo = flatResult.eligible ? priorEligibleCount + 1 : 0;
 
-  const now = new Date().toISOString();
+  const nowIso = new Date().toISOString();
   const commissionId = generateRecordId('com');
-  let adjustmentStatus: CommissionAdjustmentStatus = 'PENDING';
-  let leaderAdjustment: StoredLeaderAdjustment | null = null;
-
-  // 7. Apply same-month Leader Installment Deduction if commission > ₹0 (Confirmed Q3)
-  if (commissionPaise > 0) {
-    const leaderEnrollments = store.data.enrollments
-      .filter((e) => e.memberId === referrerUser.id && e.status === 'ACTIVE')
-      .sort((a, b) => Date.parse(a.activatedAt) - Date.parse(b.activatedAt));
-
-    // Prefer matching plan, otherwise oldest active enrollment
-    const targetLeaderEnrollment =
-      leaderEnrollments.find((e) => e.planId === ledgerEntry.planId) ?? leaderEnrollments[0];
-
-    if (targetLeaderEnrollment) {
-      const leaderPlanDetail = getLockedPlanDetailForEnrollment(
-        store.data.plans,
-        targetLeaderEnrollment.planId,
-        targetLeaderEnrollment.planVersionNumber,
-      );
-      const leaderSchedules = leaderPlanDetail?.monthlySchedules ?? [];
-      const leaderPaidMonths = new Set(
-        store.data.paymentLedger
-          .filter((l) => l.enrollmentId === targetLeaderEnrollment.id)
-          .map((l) => l.installmentMonth),
-      );
-      const leaderCurrentSchedule =
-        leaderSchedules.find((s) => !leaderPaidMonths.has(s.monthNumber)) ??
-        leaderSchedules[leaderSchedules.length - 1];
-
-      if (leaderCurrentSchedule) {
-        const targetMonth = leaderCurrentSchedule.monthNumber;
-        let adj = store.data.leaderAdjustments.find(
-          (a) =>
-            a.leaderEnrollmentId === targetLeaderEnrollment.id &&
-            a.targetMonth === targetMonth,
-        );
-
-        const existingCommissionSum = adj
-          ? adj.commissionDeductionPaise + adj.surplusHeldPaise
-          : 0;
-        const nextTotalCommission = existingCommissionSum + commissionPaise;
-        const breakdown = computeLeaderInstallmentBreakdown(
-          leaderCurrentSchedule.installmentPaise,
-          nextTotalCommission,
-        );
-
-        if (!adj) {
-          adj = {
-            id: generateRecordId('adj'),
-            leaderMemberId: referrerUser.id,
-            leaderEnrollmentId: targetLeaderEnrollment.id,
-            targetMonth,
-            originalInstallmentPaise: breakdown.originalInstallmentPaise,
-            commissionDeductionPaise: breakdown.commissionDeductionPaise,
-            netAmountDuePaise: breakdown.netAmountDuePaise,
-            surplusHeldPaise: breakdown.surplusPaise,
-            commissionIds: [commissionId],
-            updatedAt: now,
-          };
-          store.data.leaderAdjustments.push(adj);
-        } else {
-          adj.originalInstallmentPaise = breakdown.originalInstallmentPaise;
-          adj.commissionDeductionPaise = breakdown.commissionDeductionPaise;
-          adj.netAmountDuePaise = breakdown.netAmountDuePaise;
-          adj.surplusHeldPaise = breakdown.surplusPaise;
-          if (!adj.commissionIds.includes(commissionId)) {
-            adj.commissionIds.push(commissionId);
-          }
-          adj.updatedAt = now;
-        }
-
-        leaderAdjustment = adj;
-        adjustmentStatus = breakdown.requiresSurplusPolicyReview
-          ? 'ON_HOLD_PENDING_POLICY'
-          : 'APPLIED_TO_SAME_MONTH_INSTALLMENT';
-      } else {
-        adjustmentStatus = 'ON_HOLD_PENDING_POLICY';
-      }
-    } else {
-      adjustmentStatus = 'ON_HOLD_PENDING_POLICY';
-    }
-  } else {
-    adjustmentStatus = 'APPLIED_TO_SAME_MONTH_INSTALLMENT';
-  }
 
   const commissionRecord: StoredCommissionLedger = {
     id: commissionId,
@@ -273,30 +454,60 @@ export function processCommissionForApprovedPayment(
     planId: ledgerEntry.planId,
     paymentMonth: ledgerEntry.installmentMonth,
     eligiblePaymentSeqNo,
-    approvedPaymentPaise: commissionBasisPaise,
-    commissionRateBps: rateBps,
-    commissionPaise,
-    cutoffEligible: cutoff.isWithinCutoff,
+    approvedPaymentPaise: ledgerEntry.amountPaise,
+    commissionRateBps: flatResult.rateBps,
+    commissionPaise: flatResult.commissionPaise,
+    cutoffEligible: flatResult.eligible,
+    cutoffDayApplied: planPolicy.referralCutoffDay,
+    cutoffDateBasis: dateBasis,
     cutoffEvaluatedDateIst: cutoff.istDateLabel,
-    adjustmentStatus,
+    paymentSubmittedAt: submission.submittedAt,
+    paymentApprovedAt: ledgerEntry.approvedAt,
+    adjustmentStatus: 'PENDING',
     approvalStatus: 'APPROVED',
-    calculatedAt: now,
+    calculatedAt: nowIso,
   };
 
   store.data.commissionLedger.push(commissionRecord);
 
-  if (commissionPaise > 0) {
+  // 6. Automatically deduct from referrer's next unpaid monthly installment(s) + carry forward surplus
+  let carryResult: CarryForwardApplicationResult = {
+    touchedAdjustments: [],
+    newAllocations: [],
+    totalAppliedPaise: 0,
+    remainingUnappliedPaise: 0,
+    spilledToFutureMonths: false,
+  };
+
+  if (commissionRecord.commissionPaise > 0) {
+    carryResult = applyCommissionWithCarryForward(store, {
+      commissionRecord,
+      referrerMemberId: referrerUser.id,
+      preferredPlanId: ledgerEntry.planId,
+      nowIso,
+    });
+    commissionRecord.adjustmentStatus = carryResult.spilledToFutureMonths
+      ? 'CARRIED_FORWARD'
+      : carryResult.totalAppliedPaise > 0
+        ? 'APPLIED_TO_SAME_MONTH_INSTALLMENT'
+        : 'CARRIED_FORWARD';
+
     store.addNotification({
       userId: referrerUser.id,
       category: 'COMMISSION',
-      title: 'Referral Commission Applied',
-      body: `A ${(rateBps / 100).toFixed(0)}% referral commission (₹${(commissionPaise / 100).toLocaleString('en-IN')}) has been recorded from a verified referral payment.`,
+      title: '2% Referral Commission Credited',
+      body: `A 2% referral commission (₹${(commissionRecord.commissionPaise / 100).toLocaleString('en-IN')}) was credited and automatically applied to your upcoming installment(s).`,
     });
+  } else {
+    commissionRecord.adjustmentStatus = 'APPLIED_TO_SAME_MONTH_INSTALLMENT';
   }
 
   return {
     commissionRecord,
-    leaderAdjustment,
+    leaderAdjustment: carryResult.touchedAdjustments[0] ?? null,
+    touchedAdjustments: carryResult.touchedAdjustments,
+    newAllocations: carryResult.newAllocations,
+    carriedForwardBalancePaise: getMemberUnappliedCommissionBalancePaise(store, referrerUser.id),
     idempotentReplay: false,
   };
 }

@@ -126,7 +126,7 @@ export function createAdminPortalRouter(store: ChitStore, env: AppEnv): Router {
    * POST /chit/api/v1/admin/plans
    * Creates a new Chit Plan with dynamic monthly schedules (10, 12, 15, 20, or custom months).
    */
-  router.post('/plans', requireAdminAuth(store, env, 'plans.write'), (req: Request, res: Response) => {
+  router.post('/plans', requireAdminAuth(store, env, 'plans.write'), async (req: Request, res: Response) => {
     const parsed = adminUpsertPlanSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({
@@ -191,6 +191,13 @@ export function createAdminPortalRouter(store: ChitStore, env: AppEnv): Router {
           ? input.cancellationAndDefaultRules
           : ['Handled strictly per published Admin cancellation and default policy.'],
       termsAndConditions: input.termsAndConditions,
+      additionalBiddingEnabled: input.additionalBiddingEnabled,
+      additionalBiddingAmountPaise: input.additionalBiddingEnabled
+        ? rupeesToPaise(input.additionalBiddingAmountRupees)
+        : 0,
+      referralCommissionEnabled: input.referralCommissionEnabled,
+      referralCommissionRateBps: Math.round(input.referralCommissionRatePercent * 100),
+      referralCutoffDay: input.referralCutoffDay,
       isIllustrativeDevCatalog: false,
       createdAt: now,
       updatedAt: now,
@@ -200,6 +207,13 @@ export function createAdminPortalRouter(store: ChitStore, env: AppEnv): Router {
           changeReason: input.changeReason ?? 'Initial plan creation',
           createdByAdminId: req.adminAuth!.userId,
           createdAt: now,
+          additionalBiddingEnabled: input.additionalBiddingEnabled,
+          additionalBiddingAmountPaise: input.additionalBiddingEnabled
+            ? rupeesToPaise(input.additionalBiddingAmountRupees)
+            : 0,
+          referralCommissionEnabled: input.referralCommissionEnabled,
+          referralCommissionRateBps: Math.round(input.referralCommissionRatePercent * 100),
+          referralCutoffDay: input.referralCutoffDay,
           monthlySchedules: schedules,
         },
       ],
@@ -220,12 +234,17 @@ export function createAdminPortalRouter(store: ChitStore, env: AppEnv): Router {
         versionNumber: 1,
         monthCount: totals.monthCount,
         totalContributionPaise: totals.totalContributionPaise,
+        additionalBiddingEnabled: newPlan.additionalBiddingEnabled,
+        additionalBiddingAmountPaise: newPlan.additionalBiddingAmountPaise,
+        referralCommissionEnabled: newPlan.referralCommissionEnabled,
+        referralCommissionRateBps: newPlan.referralCommissionRateBps,
+        referralCutoffDay: newPlan.referralCutoffDay,
       },
       reason: input.changeReason ?? 'Created via Dynamic Schedule Builder',
       ipAddress: req.ip ?? null,
     });
 
-    store.save();
+    await store.commit();
 
     res.status(201).json({
       plan: toAdminPlanView(newPlan, 0),
@@ -240,7 +259,7 @@ export function createAdminPortalRouter(store: ChitStore, env: AppEnv): Router {
    *   immutable PlanVersion (v2, v3, ...) with old/new audit history so existing enrolled members'
    *   locked schedules are NEVER silently altered.
    */
-  router.put('/plans/:id', requireAdminAuth(store, env, 'plans.write'), (req: Request, res: Response) => {
+  router.put('/plans/:id', requireAdminAuth(store, env, 'plans.write'), async (req: Request, res: Response) => {
     const rawId = req.params.id;
     const id = Array.isArray(rawId) ? rawId[0] : rawId;
     const plan = store.data.plans.find((p) => p.id === id);
@@ -295,6 +314,13 @@ export function createAdminPortalRouter(store: ChitStore, env: AppEnv): Router {
     plan.prizeEligibility = input.prizeEligibility;
     plan.cancellationAndDefaultRules = input.cancellationAndDefaultRules;
     plan.termsAndConditions = input.termsAndConditions;
+    plan.additionalBiddingEnabled = input.additionalBiddingEnabled;
+    plan.additionalBiddingAmountPaise = input.additionalBiddingEnabled
+      ? rupeesToPaise(input.additionalBiddingAmountRupees)
+      : 0;
+    plan.referralCommissionEnabled = input.referralCommissionEnabled;
+    plan.referralCommissionRateBps = Math.round(input.referralCommissionRatePercent * 100);
+    plan.referralCutoffDay = input.referralCutoffDay;
     plan.isIllustrativeDevCatalog = false;
     plan.updatedAt = now;
 
@@ -307,6 +333,11 @@ export function createAdminPortalRouter(store: ChitStore, env: AppEnv): Router {
         changeReason: input.changeReason!.trim(),
         createdByAdminId: req.adminAuth!.userId,
         createdAt: now,
+        additionalBiddingEnabled: plan.additionalBiddingEnabled,
+        additionalBiddingAmountPaise: plan.additionalBiddingAmountPaise,
+        referralCommissionEnabled: plan.referralCommissionEnabled,
+        referralCommissionRateBps: plan.referralCommissionRateBps,
+        referralCutoffDay: plan.referralCutoffDay,
         monthlySchedules: nextSchedules,
       });
       plan.activeVersionNumber = nextVersionNum;
@@ -314,6 +345,11 @@ export function createAdminPortalRouter(store: ChitStore, env: AppEnv): Router {
     } else {
       // Unpublished draft with 0 enrollments -> safe to update current draft version in place
       prevVersion.monthlySchedules = nextSchedules;
+      prevVersion.additionalBiddingEnabled = plan.additionalBiddingEnabled;
+      prevVersion.additionalBiddingAmountPaise = plan.additionalBiddingAmountPaise;
+      prevVersion.referralCommissionEnabled = plan.referralCommissionEnabled;
+      prevVersion.referralCommissionRateBps = plan.referralCommissionRateBps;
+      prevVersion.referralCutoffDay = plan.referralCutoffDay;
       prevVersion.changeReason = input.changeReason ?? 'Draft updated';
       prevVersion.createdAt = now;
     }
@@ -333,13 +369,17 @@ export function createAdminPortalRouter(store: ChitStore, env: AppEnv): Router {
         monthCount: nextTotals.monthCount,
         totalContributionPaise: nextTotals.totalContributionPaise,
         status: plan.status,
+        additionalBiddingEnabled: plan.additionalBiddingEnabled,
+        additionalBiddingAmountPaise: plan.additionalBiddingAmountPaise,
+        referralCommissionEnabled: plan.referralCommissionEnabled,
+        referralCutoffDay: plan.referralCutoffDay,
         existingEnrolledMembersProtected: enrolledCount,
       },
       reason: input.changeReason ?? 'Plan updated',
       ipAddress: req.ip ?? null,
     });
 
-    store.save();
+    await store.commit();
 
     res.status(200).json({
       plan: toAdminPlanView(plan, enrolledCount),
