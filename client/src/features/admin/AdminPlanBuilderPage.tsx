@@ -102,6 +102,10 @@ export function AdminPlanBuilderPage() {
     'All installment and prize figures reflect this Admin-published plan version.\nOfficial ledger updates occur only upon Admin verification of uploaded UPI screenshot and UTR.\nPublished plan schedules are version-locked for enrolled members.',
   );
   const [changeReason, setChangeReason] = useState('');
+  const [additionalBiddingEnabled, setAdditionalBiddingEnabled] = useState(false);
+  const [additionalBiddingAmountRupees, setAdditionalBiddingAmountRupees] = useState('1000');
+  const [referralCommissionEnabled, setReferralCommissionEnabled] = useState(true);
+  const [referralCutoffDay, setReferralCutoffDay] = useState('15');
   const [customMonthCount, setCustomMonthCount] = useState('10');
   const [rows, setRows] = useState<EditableMonthRow[]>(() => generateMonthRows(10, 5000, 50000));
 
@@ -125,6 +129,14 @@ export function AdminPlanBuilderPage() {
     setApplicableFees(plan.applicableFees);
     setPaymentDeadlines(plan.paymentDeadlines);
     setTermsText(plan.termsAndConditions.join('\n'));
+    setAdditionalBiddingEnabled(Boolean(plan.additionalBiddingEnabled));
+    setAdditionalBiddingAmountRupees(
+      plan.additionalBiddingAmountPaise
+        ? String(paiseToRupees(plan.additionalBiddingAmountPaise))
+        : '1000',
+    );
+    setReferralCommissionEnabled(Boolean(plan.referralCommissionEnabled));
+    setReferralCutoffDay(String(plan.referralCutoffDay ?? 15));
     setCustomMonthCount(String(plan.activeVersion.monthlySchedules.length));
     setRows(
       plan.activeVersion.monthlySchedules.map((r) => ({
@@ -247,6 +259,13 @@ export function AdminPlanBuilderPage() {
         cancellationAndDefaultRules: [
           'Pending or rejected proofs do not count toward paid contributions.',
         ],
+        additionalBiddingEnabled,
+        additionalBiddingAmountRupees: additionalBiddingEnabled
+          ? Number(additionalBiddingAmountRupees)
+          : 0,
+        referralCommissionEnabled,
+        referralCommissionRatePercent: 2,
+        referralCutoffDay: Number(referralCutoffDay) || 15,
         changeReason: changeReason.trim() || undefined,
         monthlySchedules: rows.map((r) => ({
           monthNumber: Number(r.monthNumber),
@@ -270,11 +289,15 @@ export function AdminPlanBuilderPage() {
           fullDescription: flat.fullDescription?.[0],
           maxSeats: flat.maxSeats?.[0],
           upiId: flat.upiId?.[0],
+          additionalBiddingAmountRupees: flat.additionalBiddingAmountRupees?.[0],
+          referralCutoffDay: flat.referralCutoffDay?.[0],
           changeReason: flat.changeReason?.[0],
           monthlySchedules: flat.monthlySchedules?.[0],
         });
         throw new Error(
-          flat.monthlySchedules?.[0] ??
+          flat.additionalBiddingAmountRupees?.[0] ??
+            flat.referralCutoffDay?.[0] ??
+            flat.monthlySchedules?.[0] ??
             flat.name?.[0] ??
             flat.planCode?.[0] ??
             'Please fix the highlighted plan fields before saving.',
@@ -566,6 +589,113 @@ export function AdminPlanBuilderPage() {
               error={fieldErrors.changeReason}
             />
           )}
+
+          {/* Per-Plan Feature Settings: Additional Bidding Amount & Referral Commission (2%) */}
+          <div className="border-t border-brand-border pt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
+            {/* Setting 1: Additional Bidding Amount */}
+            <div className="rounded-control border border-brand-border bg-brand-cream/50 p-4 space-y-3">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h4 className="text-sm font-bold text-brand-ink">Additional Bidding Amount</h4>
+                  <p className="text-xs text-brand-muted mt-0.5">
+                    When ON, adds the configured amount from the next month after Admin confirms
+                    prize payout for that member only.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={additionalBiddingEnabled}
+                  aria-label="Toggle Additional Bidding Amount"
+                  onClick={() => setAdditionalBiddingEnabled((v) => !v)}
+                  className={`inline-flex shrink-0 items-center rounded-full px-3 py-1 text-xs font-bold transition-colors border ${
+                    additionalBiddingEnabled
+                      ? 'bg-brand-emerald text-white border-brand-emerald'
+                      : 'bg-brand-surface text-brand-muted border-brand-border'
+                  }`}
+                >
+                  {additionalBiddingEnabled ? 'ON' : 'OFF'}
+                </button>
+              </div>
+
+              {additionalBiddingEnabled ? (
+                <div className="space-y-2">
+                  <Input
+                    label="Additional Bidding Amount (₹ / Month)"
+                    type="number"
+                    min={1}
+                    step={1}
+                    required
+                    value={additionalBiddingAmountRupees}
+                    onChange={(e) => setAdditionalBiddingAmountRupees(e.target.value)}
+                    placeholder="e.g., 1000"
+                    hint="Member Dashboard, Monthly Payment & Reminders show only the combined total (e.g., ₹5,000 + ₹1,000 = ₹6,000). Other members in this plan remain unchanged."
+                    error={fieldErrors.additionalBiddingAmountRupees}
+                  />
+                </div>
+              ) : (
+                <p className="text-xs text-brand-muted">
+                  OFF: Regular monthly installment only — no extra amount is added even after a
+                  member receives the chit prize.
+                </p>
+              )}
+            </div>
+
+            {/* Setting 2: Referral Commission (Flat 2% + Cut-Off Date) */}
+            <div className="rounded-control border border-brand-border bg-brand-cream/50 p-4 space-y-3">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h4 className="text-sm font-bold text-brand-ink">Referral Commission – 2%</h4>
+                  <p className="text-xs text-brand-muted mt-0.5">
+                    Per-plan flat 2% commission for all qualifying referrals (no Level 1/2/3 split)
+                    when payment is approved within the cut-off day.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={referralCommissionEnabled}
+                  aria-label="Toggle Referral Commission"
+                  onClick={() => setReferralCommissionEnabled((v) => !v)}
+                  className={`inline-flex shrink-0 items-center rounded-full px-3 py-1 text-xs font-bold transition-colors border ${
+                    referralCommissionEnabled
+                      ? 'bg-brand-emerald text-white border-brand-emerald'
+                      : 'bg-brand-surface text-brand-muted border-brand-border'
+                  }`}
+                >
+                  {referralCommissionEnabled ? 'ON' : 'OFF'}
+                </button>
+              </div>
+
+              {referralCommissionEnabled ? (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <Input
+                    label="Commission Rate (%)"
+                    type="text"
+                    value="2% (Flat Default)"
+                    disabled
+                    hint="Uniform 2% on actual Admin-approved payment"
+                  />
+                  <Input
+                    label="Payment Cut-Off Day (1–31)"
+                    type="number"
+                    min={1}
+                    max={31}
+                    required
+                    value={referralCutoffDay}
+                    onChange={(e) => setReferralCutoffDay(e.target.value)}
+                    placeholder="15"
+                    hint="Approved ≤ cut-off day = 2%; past cut-off = 0%"
+                    error={fieldErrors.referralCutoffDay}
+                  />
+                </div>
+              ) : (
+                <p className="text-xs text-brand-muted">
+                  OFF: Referral commission is disabled for payments under this plan.
+                </p>
+              )}
+            </div>
+          </div>
         </Card>
 
         {/* 2. Dynamic Monthly Schedule Builder */}
